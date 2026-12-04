@@ -1,0 +1,318 @@
+/* Oche core: board geometry, homography, game engines, stats.
+   Pure logic, no DOM. Works in the browser (window.Oche) and in Node (module.exports). */
+(function (root) {
+  'use strict';
+
+  /* ---------- Board geometry (millimetres, standard steel-tip board) ---------- */
+  const R = { bull: 6.35, outer: 15.9, tripleIn: 99, tripleOut: 107, doubleIn: 162, doubleOut: 170, board: 225.5 };
+  const ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+
+  // Board coordinates: x to the right, y up, origin at the bull centre.
+  function segAt(x, y) {
+    const a = Math.atan2(y, x) * 180 / Math.PI;          // 0 = right (6), 90 = top (20)
+    const cw = ((90 - a) + 9 + 720) % 360;               // clockwise from the top, shifted half a segment
+    return ORDER[Math.floor(cw / 18) % 20];
+  }
+  function scoreAt(x, y) {
+    const r = Math.hypot(x, y);
+    if (r <= R.bull) return dart(25, 2);
+    if (r <= R.outer) return dart(25, 1);
+    if (r > R.doubleOut) return dart(0, 0);
+    const s = segAt(x, y);
+    if (r >= R.doubleIn) return dart(s, 2);
+    if (r >= R.tripleIn && r <= R.tripleOut) return dart(s, 3);
+    return dart(s, 1);
+  }
+  function dart(seg, mult) {
+    return { seg, mult, value: seg * mult };
+  }
+  function label(d) {
+    if (!d || d.mult === 0) return 'Miss';
+    if (d.seg === 25) return d.mult === 2 ? 'Bull' : '25';
+    return (d.mult === 3 ? 'T' : d.mult === 2 ? 'D' : 'S') + d.seg;
+  }
+  // Angle (degrees, board coords) of the centre of a segment number
+  function segAngle(n) { const i = ORDER.indexOf(n); return 90 - i * 18; }
+  // A representative board point for a dart typed in without a position (for drawing)
+  function pointFor(d) {
+    if (!d || d.mult === 0) return null;
+    if (d.seg === 25) return d.mult === 2 ? { x: 0, y: 0 } : { x: 0, y: -11 };
+    const r = d.mult === 3 ? 103 : d.mult === 2 ? 166 : 135;
+    const a = segAngle(d.seg) * Math.PI / 180;
+    return { x: r * Math.cos(a), y: r * Math.sin(a) };
+  }
+
+  /* ---------- Homography ---------- */
+  // Solve A x = b (n x n) with partial pivoting.
+  function solve(A, b) {
+    const n = b.length, M = A.map((row, i) => row.concat([b[i]]));
+    for (let c = 0; c < n; c++) {
+      let p = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+      if (Math.abs(M[p][c]) < 1e-12) return null;
+      [M[c], M[p]] = [M[p], M[c]];
+      for (let r = 0; r < n; r++) {
+        if (r === c) continue;
+        const f = M[r][c] / M[c][c];
+        for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+      }
+    }
+    return M.map((row, i) => row[n] / row[i]);
+  }
+  // 3x3 homography (row-major array of 9) mapping src[i] -> dst[i], 4 points.
+  function homography(src, dst) {
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = src[i], [u, v] = dst[i];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    const h = solve(A, b);
+    return h ? h.concat([1]) : null;
+  }
+  function apply(H, x, y) {
+    const w = H[6] * x + H[7] * y + H[8];
+    return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+  }
+  function invert(H) {
+    const [a, b, c, d, e, f, g, h, i] = H;
+    const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    const det = a * A + b * B + c * C;
+    if (Math.abs(det) < 1e-15) return null;
+    const m = [A, -(b * i - c * h), b * f - c * e, B, a * i - c * g, -(a * f - c * d), C, -(a * h - b * g), a * e - b * d];
+    return m.map(v => v / det);
+  }
+  // Calibration targets: outer edge of the double ring at the centre of 20, 6, 3 and 11.
+  const CAL_TARGETS = [[0, 170], [170, 0], [0, -170], [-170, 0]];
+  const CAL_NAMES = ['20', '6', '3', '11'];
+
+  /* ---------- Checkout hints ---------- */
+  const SINGLE_DARTS = (() => {
+    const l = [];
+    for (let n = 20; n >= 1; n--) l.push(dart(n, 3));
+    l.push(dart(25, 2), dart(25, 1));
+    for (let n = 20; n >= 1; n--) l.push(dart(n, 1));
+    for (let n = 20; n >= 1; n--) l.push(dart(n, 2));
+    return l;
+  })();
+  const DOUBLE_PREF = [20, 16, 18, 12, 10, 8, 14, 6, 4, 2, 19, 17, 15, 13, 11, 9, 7, 5, 3, 1, 25].map(n => dart(n, 2));
+  function setupDart(v) {            // best single dart to leave a finish: singles first, then bull, trebles, doubles
+    if (v >= 1 && v <= 20) return dart(v, 1);
+    if (v === 25) return dart(25, 1);
+    if (v === 50) return dart(25, 2);
+    for (const d of SINGLE_DARTS) if (d.value === v) return d;
+    return null;
+  }
+  function checkout(rem, darts, doubleOut) {
+    if (rem < 2 || rem > 170 || darts < 1) return null;
+    const finish = (r) => doubleOut ? DOUBLE_PREF.find(d => d.value === r) : setupDart(r) || DOUBLE_PREF.find(d => d.value === r);
+    const one = finish(rem); if (one) return [one];
+    if (darts >= 2) {
+      for (const d of DOUBLE_PREF) { const s = setupDart(rem - d.value); if (s && rem - d.value > 0) return [s, d]; }
+    }
+    if (darts >= 3) {
+      for (const f of SINGLE_DARTS) {
+        const left = rem - f.value; if (left < 2) continue;
+        for (const d of DOUBLE_PREF) { const s = setupDart(left - d.value); if (s && left - d.value > 0) return [f, s, d]; }
+      }
+    }
+    return null;
+  }
+
+  /* ---------- Game engines (state is derived by replaying the dart log) ---------- */
+  // game = { id, type:'x01'|'atc'|'killer', opts, players:[{id,name}], order:[playerIndex...], darts:[{seg,mult,value,x?,y?,src}], turnEnds:[dartIndex...], numbers? }
+  // turnEnds: indexes in the dart log after which a turn was ended early (e.g. a dart missed the board and the darts were pulled).
+
+  function newPlayerStats() {
+    return { darts: 0, points: 0, f9Points: 0, f9Darts: 0, n180: 0, n140: 0, n100: 0, coAttempts: 0, coHits: 0, highCo: 0, bestLeg: 0, legsWon: 0, setsWon: 0, visits: [], hits: 0, lifeTaken: 0 };
+  }
+
+  function replay(game) {
+    const T = game.type;
+    if (T === 'x01') return replayX01(game);
+    if (T === 'atc') return replayATC(game);
+    if (T === 'killer') return replayKiller(game);
+    throw new Error('Unknown game ' + T);
+  }
+
+  function turnBase(game) {
+    const n = game.order.length;
+    return {
+      n, cur: 0, turn: [], turnStart: 0, over: false, winner: null, events: [],
+      stats: game.order.map(() => newPlayerStats())
+    };
+  }
+  const forcedEnd = (game, i) => (game.turnEnds || []).indexOf(i) !== -1;
+
+  /* X01 */
+  function replayX01(game) {
+    const o = game.opts, S = turnBase(game), n = S.n;
+    const start = o.start || 501;
+    S.rem = Array(n).fill(start); S.opened = Array(n).fill(!o.doubleIn);
+    S.legs = Array(n).fill(0); S.sets = Array(n).fill(0);
+    S.legNo = 0; S.legDarts = Array(n).fill(0); S.legVisits = Array(n).fill(0);
+    S.legStarter = 0; S.cur = 0; S.turnStart = start; S.legLog = [];
+    let turnPts = 0;
+
+    const endTurn = (bust) => {
+      const p = S.cur, st = S.stats[p];
+      const pts = bust ? 0 : turnPts;
+      st.points += pts; st.visits.push(pts);
+      if (S.legVisits[p] < 3) { st.f9Points += pts; st.f9Darts += S.turn.length; }
+      S.legVisits[p]++;
+      if (pts === 180) st.n180++; else if (pts >= 140) st.n140++; else if (pts >= 100) st.n100++;
+      S.lastTurn = { player: p, darts: S.turn.slice(), total: pts, bust };
+      S.turn = []; turnPts = 0;
+      S.cur = (S.cur + 1) % n; S.turnStart = S.rem[S.cur];
+    };
+
+    game.darts.forEach((d, i) => {
+      if (S.over) return;
+      const p = S.cur, st = S.stats[p];
+      S.turn.push(d); st.darts++; S.legDarts[p]++;
+      let value = d.value;
+      const isDbl = d.mult === 2;
+      if (!S.opened[p]) { if (isDbl) S.opened[p] = true; else value = 0; }
+      const before = S.rem[p];
+      if (o.doubleOut && (before <= 40 && before % 2 === 0 || before === 50)) st.coAttempts++;
+      const after = before - value;
+      const bust = after < 0 || (o.doubleOut && after === 1) || (after === 0 && o.doubleOut && !isDbl);
+      if (bust) {
+        S.rem[p] = S.turnStart; S.events.push({ i, type: 'bust', player: p });
+        turnPts = 0; endTurn(true); return;
+      }
+      S.rem[p] = after; turnPts += value;
+      if (after === 0) {
+        // Leg won
+        const co = turnPts;
+        if (o.doubleOut) st.coHits++;
+        st.highCo = Math.max(st.highCo, co);
+        st.bestLeg = st.bestLeg ? Math.min(st.bestLeg, S.legDarts[p]) : S.legDarts[p];
+        st.legsWon++;
+        S.legs[p]++;
+        S.legLog.push({ leg: S.legNo, winner: p, darts: S.legDarts[p], checkout: co });
+        let ev = { i, type: 'leg', player: p, checkout: co, darts: S.legDarts[p] };
+        endTurn(false);
+        if (S.legs[p] >= (o.legs || 1)) {
+          if (o.sets) {
+            S.sets[p]++; st.setsWon++; S.legs = Array(n).fill(0); ev.type = 'set';
+            if (S.sets[p] >= o.sets) { S.over = true; S.winner = p; ev.type = 'match'; }
+          } else { S.over = true; S.winner = p; ev.type = 'match'; }
+        }
+        S.events.push(ev);
+        if (!S.over) {
+          S.legNo++; S.rem = Array(n).fill(start); S.opened = Array(n).fill(!o.doubleIn);
+          S.legDarts = Array(n).fill(0); S.legVisits = Array(n).fill(0);
+          S.legStarter = S.legNo % n; S.cur = S.legStarter; S.turnStart = start;
+        }
+        return;
+      }
+      if (S.turn.length === 3 || forcedEnd(game, i)) endTurn(false);
+    });
+    S.hint = (!S.over && o.doubleOut && S.opened[S.cur]) ? checkout(S.rem[S.cur], 3 - S.turn.length, true) : null;
+    return S;
+  }
+
+  /* Around the Clock: 1-20, then the bull if chosen */
+  function replayATC(game) {
+    const o = game.opts, S = turnBase(game), n = S.n;
+    const seq = []; for (let k = 1; k <= 20; k++) seq.push(k); if (o.bull) seq.push(25);
+    S.seq = seq; S.pos = Array(n).fill(0);
+    game.darts.forEach((d, i) => {
+      if (S.over) return;
+      const p = S.cur, st = S.stats[p];
+      S.turn.push(d); st.darts++;
+      const target = seq[S.pos[p]];
+      if (d.seg === target && d.mult > 0) {
+        st.hits++;
+        const step = (o.skip && target !== 25) ? d.mult : 1;
+        S.pos[p] = Math.min(seq.length, S.pos[p] + step);
+        if (S.pos[p] >= seq.length) { S.over = true; S.winner = p; S.events.push({ i, type: 'match', player: p }); }
+      }
+      if (S.over || S.turn.length === 3 || forcedEnd(game, i)) {
+        S.lastTurn = { player: p, darts: S.turn.slice() }; S.turn = []; if (!S.over) S.cur = (S.cur + 1) % n;
+      }
+    });
+    S.target = S.over ? null : seq[S.pos[S.cur]];
+    return S;
+  }
+
+  /* Killer: hit your own double to become a killer, then hit other players' doubles to take their lives */
+  function replayKiller(game) {
+    const o = game.opts, S = turnBase(game), n = S.n;
+    const lives = o.lives || 3;
+    S.lives = Array(n).fill(lives); S.killer = Array(n).fill(false); S.out = Array(n).fill(false);
+    S.numbers = game.numbers.slice();
+    const counts = (d) => d.mult === 2 || (o.trebles && d.mult === 3);
+    const alive = () => S.out.map((x, k) => x ? -1 : k).filter(k => k >= 0);
+    const next = (from) => { for (let k = 1; k <= n; k++) { const q = (from + k) % n; if (!S.out[q]) return q; } return from; };
+    game.darts.forEach((d, i) => {
+      if (S.over) return;
+      const p = S.cur, st = S.stats[p];
+      S.turn.push(d); st.darts++;
+      if (d.mult > 0 && counts(d)) {
+        const owner = S.numbers.indexOf(d.seg);
+        if (owner === p) {
+          if (!S.killer[p]) { S.killer[p] = true; st.hits++; S.events.push({ i, type: 'killer', player: p }); }
+          else if (o.ownHurts) { S.lives[p]--; S.events.push({ i, type: 'life', player: p, by: p }); }
+        } else if (owner >= 0 && S.killer[p] && !S.out[owner]) {
+          S.lives[owner]--; st.lifeTaken++; st.hits++;
+          S.events.push({ i, type: 'life', player: owner, by: p });
+        }
+        S.lives.forEach((l, k) => { if (l <= 0 && !S.out[k]) { S.out[k] = true; S.events.push({ i, type: 'out', player: k }); } });
+        const al = alive();
+        if (al.length <= 1) { S.over = true; S.winner = al.length ? al[0] : p; S.events.push({ i, type: 'match', player: S.winner }); }
+      }
+      if (S.over || S.turn.length === 3 || forcedEnd(game, i) || S.out[p]) {
+        S.lastTurn = { player: p, darts: S.turn.slice() }; S.turn = []; if (!S.over) S.cur = next(p);
+      }
+    });
+    return S;
+  }
+
+  // Darts left in the current turn (the turn may have ended early on a bust or a forced end).
+  function dartsLeft(S) { return S.over ? 0 : 3 - S.turn.length; }
+
+  /* ---------- Bull-off ---------- */
+  // throws: [{player, dist}], players: [index...]. Returns {done, next, order} where order is players sorted by distance.
+  function bullOff(players, throws) {
+    let round = players.slice(), done = [], idx = 0;
+    const rounds = [];
+    let cur = [];
+    for (const t of throws) { cur.push(t); if (cur.length === round.length) { rounds.push(cur); cur = []; const r = rounds[rounds.length - 1];
+        const best = Math.min(...r.map(x => x.dist));
+        const tied = r.filter(x => Math.abs(x.dist - best) < 0.5);
+        if (tied.length > 1) round = tied.map(x => x.player); else round = null;
+        if (!round) break; } }
+    const last = rounds[rounds.length - 1];
+    if (rounds.length && !round) {
+      // Order: winner first, then everyone else by their first-round distance
+      const first = rounds[0].slice().sort((a, b) => a.dist - b.dist).map(x => x.player);
+      const win = last.slice().sort((a, b) => a.dist - b.dist)[0].player;
+      return { done: true, winner: win, order: [win].concat(first.filter(p => p !== win)), rounds };
+    }
+    idx = cur.length;
+    return { done: false, thrower: round[idx], round, tie: rounds.length > 0, rounds, pending: cur };
+  }
+
+  /* ---------- Aggregate stats for a finished or running game ---------- */
+  function summary(game, S) {
+    S = S || replay(game);
+    return game.order.map((pi, k) => {
+      const st = S.stats[k], pl = game.players[pi];
+      const o = { id: pl.id, name: pl.name, darts: st.darts, won: S.winner === k };
+      if (game.type === 'x01') Object.assign(o, {
+        avg: st.darts ? st.points / st.darts * 3 : 0, f9: st.f9Darts ? st.f9Points / st.f9Darts * 3 : 0,
+        points: st.points, co: st.coAttempts ? st.coHits / st.coAttempts * 100 : null, coHits: st.coHits, coAttempts: st.coAttempts,
+        highCo: st.highCo, n180: st.n180, n140: st.n140, n100: st.n100, bestLeg: st.bestLeg, legs: st.legsWon, sets: st.setsWon
+      });
+      if (game.type === 'atc') Object.assign(o, { hits: st.hits, rate: st.darts ? st.hits / st.darts * 100 : 0, pos: S.pos[k] });
+      if (game.type === 'killer') Object.assign(o, { taken: st.lifeTaken, lives: S.lives[k], number: S.numbers[k] });
+      return o;
+    });
+  }
+
+  const api = { R, ORDER, segAt, scoreAt, dart, label, pointFor, segAngle, homography, apply, invert, solve, CAL_TARGETS, CAL_NAMES,
+    checkout, replay, dartsLeft, bullOff, summary };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Oche = api;
+})(typeof window !== 'undefined' ? window : this);

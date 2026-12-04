@@ -1,0 +1,839 @@
+/* Oche app: screens, game flow, camera hookup, history and stats. */
+(function () {
+  'use strict';
+  const O = window.Oche, V = window.OcheVision;
+  const VERSION = '0.1.0';
+  const $ = (s, el) => (el || document).querySelector(s);
+  const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  const nf1 = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const nf0 = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 });
+  const df = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const colOf = (p, k) => COLORS[(p && p.c != null ? p.c : k) % 8];
+  const COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
+  const GAMES = {
+    x501: { name: '501', desc: 'Double out, legs and sets', type: 'x01', start: 501 },
+    x301: { name: '301', desc: 'The shorter X01 game', type: 'x01', start: 301 },
+    atc: { name: 'Around the Clock', desc: '1 to 20, then the bull', type: 'atc' },
+    killer: { name: 'Killer', desc: 'Hit your double, then take lives', type: 'killer' }
+  };
+
+  /* ---------- storage ---------- */
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('oche.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('oche.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this phone (storage full?)'); return false; } },
+    del(k) { try { localStorage.removeItem('oche.' + k); } catch (e) { } }
+  };
+  let settings = Object.assign({ cal: null, thr: 26, minSize: 12, voice: true, awake: true, game: 'x501',
+    opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true },
+    bull: true, useCam: false }, store.get('settings', {}));
+  let roster = store.get('roster', []);
+  let history = store.get('history', []);
+  const saveSettings = () => store.set('settings', settings);
+
+  /* ---------- theme switch (from the Ink wash starter) ---------- */
+  (function () {
+    const root = document.documentElement, btns = $$('.seg.mode button');
+    root.classList.add('js', 'no-anim');
+    function apply(m) {
+      root.setAttribute('data-mode', m);
+      btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+      $('.seg.mode').dataset.on = m === 'light' ? '1' : '0';
+      $('meta[name=theme-color]').setAttribute('content', m === 'light' ? '#F2F5F9' : '#1B1B1B');
+    }
+    apply('dark');
+    btns.forEach(b => b.addEventListener('click', () => apply(b.dataset.mode)));
+    (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() =>
+      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('no-anim'))));
+  })();
+
+  /* ---------- small UI helpers ---------- */
+  let ddSeq = 0;
+  function dropdown(options, value, onChange) {
+    const id = 'dd' + (++ddSeq), el = document.createElement('div');
+    el.className = 'dd';
+    const cur = options.find(o => String(o.v) === String(value)) || options[0];
+    el.innerHTML = `<button type="button" class="input dd-btn" id="${id}" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}-l"><span class="dd-val">${esc(cur.t)}</span><svg class="i dd-caret"><use href="#i-chevron-down"/></svg></button>
+      <ul class="dd-list" id="${id}-l" role="listbox" aria-labelledby="${id}">${options.map((o, i) => `<li role="option" id="${id}-${i}" data-i="${i}" aria-selected="${o === cur}"><span>${esc(o.t)}</span></li>`).join('')}</ul>`;
+    const btn = el.querySelector('.dd-btn'), val = el.querySelector('.dd-val'), opts = $$('[role=option]', el);
+    let act = -1;
+    const setActive = (i) => { opts.forEach((o, j) => o.classList.toggle('active', j === i)); act = i;
+      if (i >= 0) btn.setAttribute('aria-activedescendant', opts[i].id); else btn.removeAttribute('aria-activedescendant'); };
+    const isOpen = () => el.classList.contains('open');
+    const open = () => { el.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); setActive(opts.findIndex(o => o.getAttribute('aria-selected') === 'true')); };
+    const close = () => { el.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); setActive(-1); };
+    const choose = (i) => { opts.forEach((o, j) => o.setAttribute('aria-selected', String(j === i))); val.textContent = options[i].t; close(); btn.focus(); onChange(options[i].v); };
+    btn.addEventListener('click', () => isOpen() ? close() : open());
+    opts.forEach((o, i) => { o.addEventListener('click', e => { e.stopPropagation(); choose(i); }); o.addEventListener('mousemove', () => { if (act !== i) setActive(i); }); });
+    btn.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!isOpen()) { open(); return; } setActive((act + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length); }
+      else if ((e.key === 'Enter' || e.key === ' ') && isOpen()) { e.preventDefault(); if (act >= 0) choose(act); }
+      else if (e.key === 'Escape' && isOpen()) { e.preventDefault(); close(); }
+      else if (e.key === 'Tab' && isOpen()) close();
+    });
+    document.addEventListener('click', e => { if (!el.contains(e.target)) close(); });
+    return el;
+  }
+
+  const toastEl = $('#toast');
+  function toast(msg, undo) {
+    toastEl.querySelector('span').textContent = msg;
+    const b = toastEl.querySelector('button'); b.hidden = !undo; b.onclick = () => { toastEl.classList.remove('show'); undo && undo(); };
+    toastEl.classList.add('show'); clearTimeout(toastEl._h);
+    toastEl._h = setTimeout(() => toastEl.classList.remove('show'), undo ? 5000 : 2200);
+  }
+  const bannerEl = $('#banner');
+  function banner(title, sub, kind) {
+    bannerEl.querySelector('b').textContent = title; bannerEl.querySelector('small').textContent = sub || '';
+    bannerEl.className = 'banner on' + (kind ? ' ' + kind : ''); clearTimeout(bannerEl._h);
+    bannerEl._h = setTimeout(() => bannerEl.classList.remove('on'), 2600);
+  }
+  const scrim = $('#scrim'), sheet = $('#sheet');
+  let sheetReturn = null;
+  function openSheet(html, bind) {
+    sheetReturn = document.activeElement; sheet.innerHTML = html; scrim.classList.add('on');
+    bind && bind(sheet); const f = sheet.querySelector('button'); f && f.focus({ preventScroll: true });
+  }
+  function closeSheet() { scrim.classList.remove('on'); if (sheetReturn && sheetReturn.focus) sheetReturn.focus({ preventScroll: true }); }
+  scrim.addEventListener('click', e => { if (e.target === scrim && !scrim.dataset.lock) closeSheet(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && scrim.classList.contains('on') && !scrim.dataset.lock) closeSheet(); });
+
+  function speak(text) {
+    if (!settings.voice || !('speechSynthesis' in window)) return;
+    try { const u = new SpeechSynthesisUtterance(text); u.lang = 'en-GB'; u.rate = 1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) { }
+  }
+  let wakeLock = null;
+  async function keepAwake(on) {
+    try {
+      if (on && settings.awake && 'wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+      if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (e) { wakeLock = null; }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && play.phase !== 'setup') keepAwake(true); });
+
+  /* ---------- board drawing ---------- */
+  function wedge(r0, r1, a0, a1) {
+    const p = (r, a) => `${(r * Math.cos(a)).toFixed(2)} ${(-r * Math.sin(a)).toFixed(2)}`;
+    return `M${p(r0, a0)}L${p(r1, a0)}A${r1} ${r1} 0 0 0 ${p(r1, a1)}L${p(r0, a1)}A${r0} ${r0} 0 0 1 ${p(r0, a0)}Z`;
+  }
+  let boardBase = null;
+  function boardSVG() {
+    if (boardBase) return boardBase;
+    const R = O.R; let s = `<circle r="226" fill="var(--seg-a)" stroke="var(--line)"/>`;
+    O.ORDER.forEach((n, i) => {
+      const c = (90 - i * 18) * Math.PI / 180, a0 = c - Math.PI / 20, a1 = c + Math.PI / 20, odd = i % 2;
+      s += `<path d="${wedge(R.outer, R.tripleIn, a0, a1)}" fill="var(--seg-${odd ? 'b' : 'a'})"/>`;
+      s += `<path d="${wedge(R.tripleIn, R.tripleOut, a0, a1)}" fill="var(--ring-${odd ? 'b' : 'a'})"/>`;
+      s += `<path d="${wedge(R.tripleOut, R.doubleIn, a0, a1)}" fill="var(--seg-${odd ? 'b' : 'a'})"/>`;
+      s += `<path d="${wedge(R.doubleIn, R.doubleOut, a0, a1)}" fill="var(--ring-${odd ? 'b' : 'a'})"/>`;
+      s += `<text class="num" x="${(197 * Math.cos(c)).toFixed(1)}" y="${(-197 * Math.sin(c)).toFixed(1)}">${n}</text>`;
+    });
+    let w = '';
+    for (let i = 0; i < 20; i++) { const a = (90 - 9 - i * 18) * Math.PI / 180; w += `M${(R.outer * Math.cos(a)).toFixed(2)} ${(-R.outer * Math.sin(a)).toFixed(2)}L${(R.doubleOut * Math.cos(a)).toFixed(2)} ${(-R.doubleOut * Math.sin(a)).toFixed(2)}`; }
+    s += `<path d="${w}" stroke="var(--wire)" stroke-width=".8" fill="none"/>`;
+    [R.tripleIn, R.tripleOut, R.doubleIn, R.doubleOut].forEach(r => { s += `<circle r="${r}" fill="none" stroke="var(--wire)" stroke-width=".8"/>`; });
+    s += `<circle r="${R.outer}" fill="var(--ring-b)" stroke="var(--wire)" stroke-width=".8"/><circle r="${R.bull}" fill="var(--bull-in)" stroke="var(--wire)" stroke-width=".8"/>`;
+    return (boardBase = s);
+  }
+  // marks: [{x,y,color,label,old,fresh,dist}]
+  function drawBoard(host, marks, opts) {
+    opts = opts || {};
+    const vb = opts.zoom ? `-${opts.zoom} -${opts.zoom} ${opts.zoom * 2} ${opts.zoom * 2}` : '-230 -230 460 460';
+    const k = opts.zoom ? opts.zoom / 230 : 1, r = 10 * k;
+    const mk = marks.map(m => `<g class="mk${m.old ? ' old' : ''}${m.fresh ? ' fresh' : ''}"><circle cx="${m.x.toFixed(1)}" cy="${(-m.y).toFixed(1)}" r="${r.toFixed(2)}" fill="${m.color}" style="stroke-width:${1.6 * k}"/>${m.label ? `<text x="${m.x.toFixed(1)}" y="${(-m.y).toFixed(1)}" style="font-size:${11 * k}px">${m.label}</text>` : ''}${m.dist != null ? `<text class="dist" x="${m.x.toFixed(1)}" y="${(-m.y - r * 1.9).toFixed(1)}" style="font-size:${14 * k}px">${esc(m.dist)}</text>` : ''}</g>`).join('');
+    host.innerHTML = `<svg class="board" viewBox="${vb}" role="img" aria-label="Dartboard. Tap where the dart landed."><g>${boardSVG()}</g>${mk}</svg>`;
+    const svg = host.firstChild;
+    svg.addEventListener('click', e => {
+      if (!opts.onTap) return;
+      const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+      opts.onTap(p.x, -p.y);
+    });
+  }
+  const dartPos = (d) => (d.x != null ? { x: d.x, y: d.y } : O.pointFor(d));
+
+  /* ---------- camera ---------- */
+  const vision = new V.Vision();
+  vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000;
+  if (settings.cal) vision.setCalibration(settings.cal);
+  $('#camHolder').appendChild(vision.video);
+  const pill = $('#camPill');
+  const PILL = { off: 'Camera off', ready: 'Camera ready', watching: 'Watching', moving: 'Movement', pull: 'Pull darts', blocked: 'View blocked',
+    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
+  function setPill(s) { pill.dataset.s = s; pill.textContent = PILL[s] || s; }
+  vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); if (play.phase === 'match') renderMatchState(); });
+  pill.addEventListener('click', () => {
+    if (play.phase === 'match') { toggleMiniCam(); return; }
+    if (play.phase === 'setup') showView('camera');
+  });
+  vision.on('darts', darts => {
+    setPill('hit'); clearTimeout(pill._h); pill._h = setTimeout(() => setPill(vision.status), 900);
+    if (view === 'camera' && cam.testing) { cam.tips = cam.tips.concat(darts); renderReadout(); drawOverlay(); return; }
+    if (!play.useCam) return;
+    if (play.phase === 'bulloff') { boAdd(darts[0]); return; }
+    if (play.phase === 'match') darts.forEach(d => matchAdd(d));
+  });
+  vision.on('cleared', () => {
+    if (view === 'camera' && cam.testing) { cam.tips = []; renderReadout(); drawOverlay(); }
+    if (!play.useCam) return;
+    if (play.phase === 'bulloff') { play.boWait = false; renderBullOff(); return; }
+    if (play.phase === 'match') onCleared();
+  });
+
+  // Moves the one <video> element between the hidden holder, the camera tab and the in-game preview.
+  function mountVideo(host) {
+    if (vision.video.parentNode !== host) { host.insertBefore(vision.video, host.firstChild); vision.video.play().catch(() => { }); }
+  }
+
+  /* ---------- views ---------- */
+  let view = 'play';
+  function showView(v) {
+    view = v;
+    $$('.tabbar button').forEach(b => { if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    ['play', 'history', 'stats', 'camera'].forEach(n => { $('#v-' + n).hidden = n !== v; });
+    if (v === 'camera') enterCamera(); else leaveCamera();
+    if (v === 'history') renderHistory();
+    if (v === 'stats') renderStats();
+    if (v === 'play') renderSetup();
+    window.scrollTo(0, 0);
+  }
+  $$('.tabbar button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+
+  /* ======================= SETUP ======================= */
+  const play = { phase: 'setup', game: null, bo: null, useCam: false, waiting: false, sel: -1, fresh: -1, boWait: false };
+  let picked = [];   // roster ids chosen for the next game, in order
+  let rosterEdit = false;
+
+  function renderSetup() {
+    // resume
+    const cur = store.get('current', null), rb = $('#resumeBox');
+    if (cur && cur.game && play.phase === 'setup') {
+      rb.hidden = false;
+      rb.innerHTML = `<div class="notice ok" style="margin:0"><svg class="i"><use href="#i-circle-info"/></svg><div style="flex:1;min-width:0"><b>Game in progress</b><span>${esc(gameTitle(cur.game))} · ${esc(cur.game.players.map(p => p.name).join(', '))}</span></div></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="resume" type="button">Resume</button><button class="btn ghost" id="discard" type="button">Discard</button></div>`;
+      $('#resume').onclick = () => resume(cur);
+      $('#discard').onclick = () => { store.del('current'); renderSetup(); toast('Game discarded', () => { store.set('current', cur); renderSetup(); }); };
+    } else rb.hidden = true;
+
+    $('#gameTiles').innerHTML = Object.entries(GAMES).map(([k, g]) => `<button class="tile" type="button" data-g="${k}" aria-pressed="${settings.game === k}"><b>${g.name}</b><small>${g.desc}</small></button>`).join('');
+    $$('#gameTiles .tile').forEach(t => t.onclick = () => { settings.game = t.dataset.g; saveSettings(); renderSetup(); });
+    renderRules(); renderPlayers();
+    $('#optBull').checked = settings.bull;
+    const camOk = !!settings.cal;
+    $('#optCam').disabled = !camOk; $('#optCam').checked = camOk && settings.useCam;
+    $('#camHint').textContent = camOk ? 'Darts are found and scored automatically' : 'Calibrate it in the Camera tab first';
+    $('#startErr').hidden = true;
+  }
+  function renderRules() {
+    if (!GAMES[settings.game]) settings.game = 'x501';
+    const g = GAMES[settings.game], o = settings.opts, box = $('#ruleOpts'); box.innerHTML = '';
+    const tgl = (key, label, help) => { const r = document.createElement('div'); r.className = 'opt';
+      r.innerHTML = `<div>${label}<small>${help}</small></div><input type="checkbox" class="tgl" aria-label="${esc(label)}"${o[key] ? ' checked' : ''}>`;
+      r.querySelector('input').onchange = e => { o[key] = e.target.checked; saveSettings(); }; box.appendChild(r); };
+    const dd = (key, label, help, options) => { const r = document.createElement('div'); r.className = 'opt';
+      r.innerHTML = `<div>${label}<small>${help}</small></div>`; r.appendChild(dropdown(options, o[key], v => { o[key] = v; saveSettings(); })); box.appendChild(r); };
+    if (g.type === 'x01') {
+      tgl('doubleOut', 'Double out', 'Finish on a double or the bull');
+      tgl('doubleIn', 'Double in', 'Scoring starts with a double');
+      dd('legs', 'Legs', 'Legs needed to win' + (o.sets ? ' a set' : ''), [1, 2, 3, 4, 5, 6, 7].map(n => ({ v: n, t: n === 1 ? '1 leg' : `First to ${n}` })));
+      dd('sets', 'Sets', 'Play sets of legs', [0, 2, 3, 4, 5].map(n => ({ v: n, t: n ? `First to ${n}` : 'No sets' })));
+    } else if (g.type === 'atc') {
+      tgl('bull', 'Finish on the bull', 'After 20, hit the bull to win');
+      tgl('skip', 'Doubles and trebles skip ahead', 'A double moves you on 2 numbers, a treble 3');
+    } else {
+      dd('lives', 'Lives', 'Each player starts with', [3, 4, 5].map(n => ({ v: n, t: `${n} lives` })));
+      tgl('trebles', 'Trebles count too', 'Not only doubles take a life');
+      tgl('ownHurts', 'Own double costs a life', 'Once you are a killer');
+    }
+  }
+  function renderPlayers() {
+    picked = picked.filter(id => roster.some(p => p.id === id));
+    const r = $('#roster');
+    r.innerHTML = roster.length ? roster.map(p => `<button class="chip" type="button" data-id="${p.id}" aria-pressed="${picked.includes(p.id)}" title="${esc(p.name)}"><span>${esc(p.name)}</span>${rosterEdit ? `<svg class="i x" aria-label="Delete"><use href="#i-close"/></svg>` : ''}</button>`).join('')
+      + `<button class="chip" type="button" id="editRoster" aria-pressed="false"><span>${rosterEdit ? 'Done' : 'Edit'}</span></button>`
+      : '<p class="empty" style="padding:4px 0;margin:0;text-align:left">No players yet — add the first one below</p>';
+    $$('#roster .chip[data-id]').forEach(c => c.onclick = () => {
+      const id = c.dataset.id;
+      if (rosterEdit) { const p = roster.find(x => x.id === id), i = roster.indexOf(p); roster.splice(i, 1); store.set('roster', roster); renderPlayers();
+        toast(`${p.name} removed`, () => { roster.splice(i, 0, p); store.set('roster', roster); renderPlayers(); }); return; }
+      if (picked.includes(id)) picked = picked.filter(x => x !== id);
+      else if (picked.length < 8) picked.push(id); else toast('8 players at most');
+      renderPlayers();
+    });
+    const er = $('#editRoster'); if (er) er.onclick = () => { rosterEdit = !rosterEdit; renderPlayers(); };
+    const ol = $('#order');
+    ol.innerHTML = picked.map((id, i) => { const p = roster.find(x => x.id === id);
+      return `<li><i class="dot" style="background:${COLORS[i]}"></i><span title="${esc(p.name)}">${esc(p.name)}</span>${i ? `<button class="btn ghost icon" type="button" data-up="${i}" aria-label="Move ${esc(p.name)} up"><svg class="i" style="transform:rotate(90deg)"><use href="#i-chevron-left"/></svg></button>` : ''}<button class="btn ghost icon" type="button" data-rm="${id}" aria-label="Take ${esc(p.name)} out"><svg class="i"><use href="#i-close"/></svg></button></li>`; }).join('');
+    $$('[data-rm]', ol).forEach(b => b.onclick = () => { picked = picked.filter(x => x !== b.dataset.rm); renderPlayers(); });
+    $$('[data-up]', ol).forEach(b => b.onclick = () => { const i = +b.dataset.up; [picked[i - 1], picked[i]] = [picked[i], picked[i - 1]]; renderPlayers(); });
+    $('#pcount').textContent = picked.length ? `${picked.length} playing` : '';
+  }
+  $('#addForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const inp = $('#newName'), name = inp.value.trim().replace(/\s+/g, ' ');
+    if (!name) { inp.focus(); return; }
+    let p = roster.find(x => x.name.toLowerCase() === name.toLowerCase());
+    if (!p) { p = { id: uid(), name }; roster.push(p); store.set('roster', roster); }
+    if (!picked.includes(p.id) && picked.length < 8) picked.push(p.id);
+    inp.value = ''; renderPlayers();
+  });
+  $('#optBull').onchange = e => { settings.bull = e.target.checked; saveSettings(); };
+  $('#optCam').onchange = e => { settings.useCam = e.target.checked; saveSettings(); };
+
+  function gameTitle(g) {
+    if (g.type === 'x01') return `${g.opts.start}` + (g.opts.sets ? ` · first to ${g.opts.sets} sets` : g.opts.legs > 1 ? ` · first to ${g.opts.legs} legs` : '');
+    return g.type === 'atc' ? 'Around the Clock' : 'Killer';
+  }
+
+  function setupError(msg) { const n = $('#startErr'); n.hidden = !msg; if (msg) n.querySelector('span').textContent = msg; }
+  $('#startBtn').addEventListener('click', async () => {
+    const g = GAMES[settings.game];
+    if (!picked.length) return setupError('Add or pick at least one player.');
+    if (g.type === 'killer' && picked.length < 2) return setupError('Killer needs at least two players.');
+    const players = picked.map((id, i) => ({ id, name: roster.find(p => p.id === id).name, c: i }));
+    const opts = g.type === 'x01' ? { start: g.start, doubleOut: settings.opts.doubleOut, doubleIn: settings.opts.doubleIn, legs: settings.opts.legs, sets: settings.opts.sets }
+      : g.type === 'atc' ? { bull: settings.opts.bull, skip: settings.opts.skip } : { lives: settings.opts.lives, trebles: settings.opts.trebles, ownHurts: settings.opts.ownHurts };
+    await beginGame({ type: g.type, opts, players }, settings.bull && players.length > 1, settings.cal && settings.useCam);
+  });
+
+  async function beginGame(spec, withBull, withCam) {
+    speak(''); // unlocks speech on iOS (must start from a tap)
+    play.useCam = !!withCam;
+    if (play.useCam) {
+      const ok = await vision.start();
+      if (!ok) { play.useCam = false; toast('Camera unavailable — scoring by tapping instead'); }
+    }
+    const base = { id: uid(), type: spec.type, opts: spec.opts, created: Date.now(), darts: [] };
+    if (withBull) {
+      play.bo = { players: spec.players, throws: [], spec: base };
+      play.phase = 'bulloff'; play.boWait = false;
+      if (play.useCam) { vision.rebase(); vision.setMode('watch'); }
+      persist(); enterPlay(); renderBullOff();
+      speak(`${spec.players[0].name}, throw for the bull`);
+    } else startMatch(Object.assign(base, { players: spec.players }));
+  }
+
+  /* ======================= BULL-OFF ======================= */
+  function boState() { return O.bullOff(play.bo.players.map((_, i) => i), play.bo.throws); }
+  function boAdd(d) {
+    if (play.phase !== 'bulloff' || play.boWait) return;
+    const st = boState(); if (st.done) return;
+    const pos = dartPos(d) || { x: 0, y: -200 };
+    const dist = d.mult === 0 && d.x == null ? 999 : Math.hypot(pos.x, pos.y);
+    play.bo.throws.push({ player: st.thrower, dist, x: pos.x, y: pos.y });
+    const p = play.bo.players[st.thrower];
+    speak(dist < 999 ? `${nf1.format(dist)} millimetres` : 'Missed');
+    if (play.useCam) { play.boWait = true; vision.setMode('removal'); }
+    persist(); renderBullOff();
+    const after = boState();
+    if (after.done) speak(`${play.bo.players[after.winner].name} to throw first`);
+    else if (!play.useCam) speak(`${play.bo.players[after.thrower].name}`);
+    void p;
+  }
+  function renderBullOff() {
+    const st = boState(), P = play.bo.players;
+    const last = {}; play.bo.throws.forEach((t, i) => { last[t.player] = Object.assign({ i }, t); });
+    const roundIdx = new Set((st.done ? st.rounds[st.rounds.length - 1] : (st.pending || [])).map(t => t.player));
+    const marks = Object.values(last).map(t => ({ x: t.x, y: t.y, color: colOf(play.bo.players[t.player], t.player), old: !roundIdx.has(t.player) && !st.done, dist: t.dist < 999 ? nf1.format(t.dist) : null, fresh: t.i === play.bo.throws.length - 1 }));
+    const zoom = Math.min(230, Math.max(70, ...Object.values(last).map(t => Math.hypot(t.x, t.y) + 14)));
+    drawBoard($('#boBoard'), marks, { zoom, onTap: (x, y) => { if (!play.boWait || !play.useCam) boAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })); } });
+    const s = $('#boState');
+    if (st.done) {
+      const w = P[st.winner], wd = last[st.winner].dist;
+      s.className = 'state win'; s.textContent = `${w.name} starts — ${nf1.format(wd)} mm from the centre`;
+      $('#boTitle').firstChild.textContent = 'Bull-off done';
+    } else {
+      $('#boTitle').firstChild.textContent = st.tie ? 'Tie — throw again' : 'Throw for the bull';
+      const name = P[st.thrower].name;
+      if (play.boWait) { s.className = 'state pull'; s.textContent = 'Pull the dart out'; }
+      else { s.className = 'state go'; s.textContent = play.useCam ? `${name} to throw` : `${name} to throw — tap where it landed`; }
+    }
+    $('#boList').innerHTML = P.map((p, i) => { const t = last[i];
+      return `<li><i class="dot" style="background:${colOf(p, i)}"></i><span>${esc(p.name)}</span><b style="font-weight:400;padding-right:10px">${t ? (t.dist < 999 ? nf1.format(t.dist) + ' mm' : 'Miss') : '—'}</b></li>`; }).join('');
+    $('#boStart').hidden = !st.done; $('#boUndo').disabled = !play.bo.throws.length;
+  }
+  $('#boUndo').onclick = () => { play.bo.throws.pop(); play.boWait = false; if (play.useCam) vision.setMode('watch'); persist(); renderBullOff(); };
+  $('#boSkip').onclick = () => finishBullOff(play.bo.players.map((_, i) => i));
+  $('#boStart').onclick = () => { const st = boState(); if (st.done) finishBullOff(st.order); };
+  function finishBullOff(order) {
+    const g = Object.assign({}, play.bo.spec, { players: order.map(i => play.bo.players[i]), bull: play.bo.throws.map(t => ({ player: play.bo.players[t.player].id, dist: t.dist })) });
+    play.bo = null; startMatch(g);
+  }
+
+  /* ======================= MATCH ======================= */
+  function startMatch(game) {
+    game.order = game.players.map((_, i) => i);
+    if (game.type === 'killer') {
+      const pool = Array.from({ length: 20 }, (_, i) => i + 1).sort(() => Math.random() - .5);
+      game.numbers = game.players.map((_, i) => pool[i]);
+    }
+    play.game = game; play.phase = 'match'; play.waiting = false; play.sel = -1; play.fresh = -1;
+    if (play.useCam) vision.setMode('watch');
+    persist(); enterPlay(); renderMatch();
+    const S = O.replay(game);
+    speak(`${game.players[S.cur].name}, game on`);
+  }
+  function enterPlay() {
+    document.body.classList.add('playing'); keepAwake(true);
+    $('#setup').hidden = play.phase !== 'setup'; $('#bulloff').hidden = play.phase !== 'bulloff'; $('#match').hidden = play.phase !== 'match';
+    if (view !== 'play') { view = 'play'; ['history', 'stats', 'camera'].forEach(n => $('#v-' + n).hidden = true); $('#v-play').hidden = false; }
+    $('#mVoice span').textContent = settings.voice ? 'Caller on' : 'Caller off';
+    $('#mVoice use').setAttribute('href', settings.voice ? '#i-volume-high' : '#i-volume-off');
+    $('#mCam').hidden = !play.useCam;
+    window.scrollTo(0, 0);
+  }
+  function leavePlay() {
+    play.phase = 'setup'; play.game = null; play.bo = null; play.waiting = false;
+    document.body.classList.remove('playing'); keepAwake(false);
+    vision.setMode('idle'); if (vision.running && view !== 'camera') vision.stop();
+    $('#miniCam').hidden = true; mountVideo($('#camHolder'));
+    $('#setup').hidden = false; $('#bulloff').hidden = true; $('#match').hidden = true;
+    renderSetup(); window.scrollTo(0, 0);
+  }
+  function persist() {
+    if (play.phase === 'setup') { store.del('current'); return; }
+    store.set('current', { phase: play.phase, game: play.game || null, bo: play.bo, useCam: play.useCam, waiting: play.waiting });
+  }
+  async function resume(cur) {
+    play.phase = cur.phase; play.game = cur.game; play.bo = cur.bo; play.waiting = false; play.boWait = false;
+    play.useCam = false;
+    if (cur.useCam && settings.cal) { play.useCam = await vision.start(); if (play.useCam) vision.setMode('watch'); }
+    enterPlay();
+    if (play.phase === 'bulloff') { if (!play.bo.players) { leavePlay(); return; } play.bo.players = play.bo.players; renderBullOff(); }
+    else renderMatch();
+  }
+
+  // Index in the dart log of each dart currently shown in the turn slots
+  function shownTurn(S) {
+    const g = play.game;
+    if (play.waiting && S.lastTurn) { const m = S.lastTurn.darts.length; return { player: S.lastTurn.player, darts: S.lastTurn.darts, base: g.darts.length - m, bust: !!S.lastTurn.bust, total: S.lastTurn.total }; }
+    return { player: S.cur, darts: S.turn, base: g.darts.length - S.turn.length, bust: false };
+  }
+
+  function matchAdd(d) {
+    const g = play.game; if (!g) return;
+    let S = O.replay(g);
+    if (S.over) return;
+    if (play.sel >= 0) {                     // replacing a chosen dart
+      g.darts[play.sel] = d; play.sel = -1; S = O.replay(g);
+      if (play.waiting && S.turn.length) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
+      persist(); renderMatch(); return;
+    }
+    if (play.waiting) return;                // darts from a finished turn are still on the board
+    const before = S;
+    g.darts.push(d); play.fresh = g.darts.length - 1;
+    S = O.replay(g);
+    const i = g.darts.length - 1, evs = S.events.filter(e => e.i === i);
+    const turnEnded = S.turn.length === 0;
+    afterDart(before, S, evs, turnEnded);
+    if (turnEnded && !S.over) {
+      if (play.useCam) { play.waiting = true; vision.setMode('removal'); }
+      else announceNext(S);
+    }
+    if (S.over) finishMatch(S);
+    persist(); renderMatch();
+  }
+  function afterDart(before, S, evs, turnEnded) {
+    const g = play.game, name = (k) => g.players[k].name;
+    evs.forEach(e => {
+      if (e.type === 'bust') { banner('Bust', `${name(e.player)} stays on ${S.rem[e.player]}`, 'bust'); speak('Bust'); }
+      if (e.type === 'leg') { banner(`${name(e.player)} wins the leg`, `Checkout ${e.checkout} · ${e.darts} darts`); speak(`Game shot, and the leg, ${name(e.player)}`); }
+      if (e.type === 'set') { banner(`${name(e.player)} wins the set`, `Checkout ${e.checkout}`); speak(`Game shot, and the set, ${name(e.player)}`); }
+      if (e.type === 'killer') { banner(`${name(e.player)} is a killer`); speak(`${name(e.player)} is a killer`); }
+      if (e.type === 'life' && e.by !== e.player) speak(`${name(e.player)} loses a life`);
+      if (e.type === 'life' && e.by === e.player) { banner(`${name(e.player)} hit their own double`, 'Loses a life', 'bust'); speak('Ouch'); }
+      if (e.type === 'out') banner(`${name(e.player)} is out`, '', 'bust');
+    });
+    if (g.type === 'x01' && turnEnded && !evs.some(e => e.type === 'bust' || e.type === 'leg' || e.type === 'set' || e.type === 'match')) {
+      const t = S.lastTurn.total; speak(t === 0 ? 'No score' : String(t)); if (t === 180) banner('180!', name(S.lastTurn.player));
+    }
+  }
+  function announceNext(S) {
+    const g = play.game, p = S.cur, nm = g.players[p].name;
+    if (g.type === 'x01' && g.opts.doubleOut && S.rem[p] <= 170 && O.checkout(S.rem[p], 3, true)) setTimeout(() => speak(`${nm}, you require ${S.rem[p]}`), 1200);
+  }
+  function onCleared() {
+    const g = play.game; if (!g) return;
+    let S = O.replay(g);
+    if (play.waiting) { play.waiting = false; persist(); renderMatch(); announceNext(S); return; }
+    if (S.turn.length && !S.over) {          // darts pulled before three were found: the rest missed
+      padMisses(); S = O.replay(g); persist(); renderMatch(); announceNext(S);
+    }
+  }
+  function padMisses() {
+    const g = play.game; let S = O.replay(g); const p = S.cur;
+    while (!S.over && S.cur === p && S.turn.length < 3) {
+      g.darts.push(Object.assign(O.dart(0, 0), { src: 'btn' })); S = O.replay(g);
+      if (S.turn.length === 0) break;
+    }
+    const evs = S.events.filter(e => e.i === g.darts.length - 1);
+    afterDart(null, S, evs, true);
+  }
+  function finishMatch(S) {
+    const g = play.game; g.finished = Date.now();
+    const rec = { id: g.id, type: g.type, opts: g.opts, players: g.players, order: g.order, numbers: g.numbers, bull: g.bull || null, created: g.created, finished: g.finished,
+      darts: g.darts.map(d => { const o = { s: d.seg, m: d.mult }; if (d.x != null) { o.x = Math.round(d.x * 10) / 10; o.y = Math.round(d.y * 10) / 10; } if (d.src === 'cam') o.c = 1; return o; }), winner: S.winner };
+    history.unshift(rec); store.set('history', history); store.del('current');
+    setTimeout(() => showResult(rec), 900);
+    speak(`Game shot, and the match, ${g.players[S.winner].name}`);
+  }
+  function showResult(rec) {
+    const g = fromRec(rec), S = O.replay(g);
+    scrim.dataset.lock = '1';
+    openSheet(`<h3 id="sheetTitle">${esc(g.players[S.winner].name)} wins</h3><p class="lead">${esc(gameTitle(g))}</p>${resultTable(g, S)}
+      <div class="row"><button class="btn ghost" type="button" id="rDone">Done</button><button class="btn primary" type="button" id="rAgain">Play again</button></div>`, sh => {
+      $('#rDone', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); leavePlay(); };
+      $('#rAgain', sh).onclick = () => { delete scrim.dataset.lock; closeSheet();
+        const keepCam = play.useCam; beginGame({ type: g.type, opts: g.opts, players: g.players }, g.players.length > 1 && settings.bull, keepCam); };
+    });
+  }
+  function fromRec(r) {
+    return { id: r.id, type: r.type, opts: r.opts, players: r.players, order: r.order, numbers: r.numbers, created: r.created, finished: r.finished,
+      darts: r.darts.map(d => Object.assign(O.dart(d.s, d.m), d.x != null ? { x: d.x, y: d.y } : {}, d.c ? { src: 'cam' } : {})) };
+  }
+  function resultTable(g, S) {
+    const sm = O.summary(g, S);
+    let head, row;
+    if (g.type === 'x01') {
+      head = '<th>Player</th><th class="num">Avg</th><th class="num">F9</th><th class="num">Out</th><th class="num">180s</th><th class="num">' + (g.opts.sets ? 'Sets' : 'Legs') + '</th>';
+      row = s => `<td class="num">${nf1.format(s.avg)}</td><td class="num">${nf1.format(s.f9)}</td><td class="num">${s.co == null ? '—' : nf0.format(s.co) + '%'}</td><td class="num">${s.n180}</td><td class="num">${g.opts.sets ? s.sets : s.legs}</td>`;
+    } else if (g.type === 'atc') {
+      head = '<th>Player</th><th class="num">Darts</th><th class="num">Hits</th><th class="num">Hit rate</th>';
+      row = s => `<td class="num">${s.darts}</td><td class="num">${s.hits}</td><td class="num">${nf0.format(s.rate)}%</td>`;
+    } else {
+      head = '<th>Player</th><th class="num">Number</th><th class="num">Lives taken</th><th class="num">Lives left</th>';
+      row = s => `<td class="num">${s.number}</td><td class="num">${s.taken}</td><td class="num">${Math.max(0, s.lives)}</td>`;
+    }
+    return `<div class="table-wrap"><table class="st"><thead><tr>${head}</tr></thead><tbody>${sm.map((s, i) => `<tr><td class="name" title="${esc(s.name)}"><span class="boxed" style="gap:8px"><i style="width:8px;height:8px;border-radius:50%;background:${colOf(g.players[i], i)}"></i>${esc(s.name)}</span></td>${row(s)}</tr>`).join('')}</tbody></table></div>`;
+  }
+
+  function renderMatch() {
+    const g = play.game; if (!g) return;
+    const S = O.replay(g), n = g.players.length, pb = $('#pboard');
+    pb.classList.toggle('many', n > 4);
+    pb.innerHTML = g.players.map((p, k) => {
+      const on = !S.over && S.cur === k && !play.waiting;
+      let big = '', meta = '';
+      if (g.type === 'x01') {
+        big = S.rem[k];
+        const st = S.stats[k], avg = st.darts ? nf1.format(st.points / st.darts * 3) : '—';
+        meta = `${g.opts.sets ? `<span>Sets <b>${S.sets[k]}</b></span>` : ''}${g.opts.legs > 1 || g.opts.sets ? `<span>Legs <b>${S.legs[k]}</b></span>` : ''}<span>Avg <b>${avg}</b></span>${!S.opened[k] ? '<span>Needs a double</span>' : ''}`;
+      } else if (g.type === 'atc') {
+        big = S.pos[k] >= S.seq.length ? 'Done' : (S.seq[S.pos[k]] === 25 ? 'Bull' : S.seq[S.pos[k]]);
+        meta = `<span>Target</span><span>Hits <b>${S.stats[k].hits}</b></span>`;
+      } else {
+        big = S.numbers[k];
+        const lv = Array.from({ length: g.opts.lives }, (_, j) => `<i class="${j < S.lives[k] ? '' : 'gone'}"></i>`).join('');
+        meta = `<span class="lives" aria-label="${Math.max(0, S.lives[k])} lives">${lv}</span>${S.killer[k] ? '<span class="pill success boxed">Killer</span>' : '<span>Needs D' + S.numbers[k] + '</span>'}`;
+      }
+      const meter = g.type === 'atc' ? `<div class="meter"><i style="transform:scaleX(${S.pos[k] / S.seq.length})"></i></div>` : '';
+      return `<div class="pc${on ? ' on' : ''}${g.type === 'killer' && S.out[k] ? ' out' : ''}"><div class="nm"><i style="background:${colOf(p, k)}"></i><span title="${esc(p.name)}">${esc(p.name)}</span></div><div class="big">${big}</div><div class="meta">${meta}</div>${meter}</div>`;
+    }).join('');
+
+    const T = shownTurn(S);
+    const slots = [0, 1, 2].map(j => { const d = T.darts[j], idx = T.base + j;
+      return `<button class="slot${d ? ' filled' : ''}${play.sel === idx ? ' sel' : ''}${d && idx === play.fresh ? ' new' : ''}" type="button" ${d ? `data-idx="${idx}" aria-label="Dart ${j + 1}: ${O.label(d)}. Tap to change it."` : `aria-label="Dart ${j + 1}: not thrown" disabled`}>${d ? O.label(d) : '–'}</button>`; }).join('');
+    const total = T.darts.reduce((a, d) => a + d.value, 0);
+    const sumLabel = g.type === 'x01' ? (T.bust ? 'Bust' : total) : (T.darts.length ? total : '–');
+    $('#turn').innerHTML = slots + `<div class="sum"><small>${g.type === 'x01' ? 'Visit' : 'Score'}</small>${sumLabel}</div>`;
+    $$('#turn .slot[data-idx]').forEach(b => b.onclick = () => { const idx = +b.dataset.idx; play.sel = play.sel === idx ? -1 : idx; renderMatch();
+      if (play.sel >= 0) toast('Tap the board where that dart landed'); });
+
+    const hint = $('#hint');
+    if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — tap the board, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
+    else if (g.type === 'x01' && S.hint && !play.waiting) hint.innerHTML = `<span>Checkout</span>${S.hint.map(d => `<span class="pill boxed">${O.label(d)}</span>`).join('')}`;
+    else if (g.type === 'atc' && !S.over) hint.innerHTML = `<span>${esc(g.players[S.cur].name)} needs</span><span class="pill ok boxed">${S.target === 25 ? 'Bull' : S.target}</span>`;
+    else hint.innerHTML = '';
+    const sm = $('#selMiss'); if (sm) sm.onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
+
+    const marks = T.darts.map((d, j) => { const p = dartPos(d); return p ? { x: p.x, y: p.y, color: colOf(g.players[T.player], T.player), label: j + 1, fresh: T.base + j === play.fresh } : null; }).filter(Boolean);
+    drawBoard($('#mBoard'), marks, { onTap: (x, y) => matchAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })) });
+    play.fresh = -1;
+    renderMatchState(S);
+    $('#mUndo').disabled = !g.darts.length || S.over;
+    $('#mMiss').disabled = S.over || play.waiting;
+    $('#mNext').disabled = S.over;
+    $('#mNext').textContent = play.waiting ? 'Darts pulled' : 'Next player';
+  }
+  function renderMatchState(S) {
+    const g = play.game; if (!g) return; S = S || O.replay(g);
+    const el = $('#mState'), nm = g.players[S.cur].name;
+    if (S.over) { el.className = 'state win'; el.textContent = `${g.players[S.winner].name} wins`; return; }
+    if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : 'Turn over'; return; }
+    el.className = 'state go';
+    if (!play.useCam) { el.textContent = `${nm} to throw — tap where each dart lands`; return; }
+    const st = vision.status;
+    el.textContent = st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
+      : `${nm} to throw · dart ${Math.min(3, S.turn.length + 1)}`;
+  }
+
+  $('#mUndo').onclick = () => {
+    const g = play.game; if (!g || !g.darts.length) return;
+    g.darts.pop(); play.sel = -1;
+    if (play.waiting) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
+    persist(); renderMatch();
+  };
+  $('#mMiss').onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
+  $('#mNext').onclick = () => {
+    const g = play.game; if (!g) return;
+    if (play.waiting) { play.waiting = false; if (play.useCam) vision.setMode('watch'); persist(); renderMatch(); announceNext(O.replay(g)); return; }
+    padMisses(); const S = O.replay(g);
+    if (S.over) finishMatch(S);
+    else if (play.useCam) { play.waiting = true; vision.setMode('removal'); }
+    else announceNext(S);
+    persist(); renderMatch();
+  };
+  $('#mVoice').onclick = () => { settings.voice = !settings.voice; saveSettings(); enterPlay(); if (settings.voice) speak('Caller on'); };
+  $('#mQuit').onclick = () => {
+    openSheet(`<h3 id="sheetTitle">End this game?</h3><p class="lead">It won't be saved to history. You can't undo this.</p>
+      <div class="row"><button class="btn ghost" type="button" id="qNo">Keep playing</button><button class="btn danger" type="button" id="qYes">End game</button></div>`, sh => {
+      $('#qNo', sh).onclick = closeSheet; $('#qYes', sh).onclick = () => { closeSheet(); store.del('current'); leavePlay(); };
+    });
+  };
+
+  let miniOn = false;
+  function toggleMiniCam() {
+    miniOn = !miniOn; const box = $('#miniCam');
+    box.hidden = !miniOn; $('#mCam span').textContent = miniOn ? 'Hide camera' : 'Show camera';
+    $('#mCam use').setAttribute('href', miniOn ? '#i-eye-off' : '#i-eye');
+    if (miniOn) {
+      box.innerHTML = `<div class="stage${vision.landscape ? '' : ' portrait'}"><svg class="ov" id="miniOv"></svg></div>`;
+      mountVideo(box.firstChild); drawOverlay($('#miniOv'), false);
+    } else mountVideo($('#camHolder'));
+  }
+  $('#mCam').onclick = toggleMiniCam;
+
+  /* ======================= CAMERA TAB ======================= */
+  const cam = { pts: null, drag: -1, testing: false, tips: [] };
+  function enterCamera() {
+    mountVideo($('#stage'));
+    $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize;
+    $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake;
+    $('#ver').textContent = `Oche ${VERSION} · everything stays on this phone`;
+    if (vision.running) camReady(); else renderStageMsg();
+  }
+  function leaveCamera() {
+    if (cam.testing) stopTest();
+    if (play.phase === 'setup' && vision.running) vision.stop();
+    if (!miniOn || play.phase !== 'match') mountVideo($('#camHolder'));
+    $('#ov').setAttribute('hidden', '');
+  }
+  function renderStageMsg() {
+    if (view !== 'camera') return;
+    const s = vision.status, msg = $('#stageMsg'), ph = $('#stagePh');
+    const running = vision.running;
+    ph.hidden = running; $('#ov').toggleAttribute('hidden', !running);
+    ['#calSave', '#calReset', '#camTest'].forEach(id => $(id).disabled = !running);
+    $('#camTest').disabled = !running || !settings.cal;
+    msg.textContent = s === 'denied' ? 'Camera access was blocked. Allow it in Settings → Oche (or Safari → Camera), then try again.'
+      : s === 'unavailable' || s === 'unsupported' ? 'No camera was found.' : 'The camera is off';
+    const note = $('#calNote');
+    if (running && settings.cal && settings.cal.landscape !== vision.landscape) { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The phone is turned differently from when you calibrated. Turn it back, or calibrate again.'; }
+    else if (running && !settings.cal) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Not calibrated yet: place the four points and save.'; }
+    else note.hidden = true;
+  }
+  $('#camStart').onclick = async () => { $('#camStart').disabled = true; $('#camStart').textContent = 'Starting…';
+    const ok = await vision.start(); $('#camStart').disabled = false; $('#camStart').textContent = 'Start camera'; if (ok) camReady(); else renderStageMsg(); };
+  function camReady() {
+    const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
+    cam.pts = settings.cal && settings.cal.landscape === vision.landscape ? settings.cal.pts.map(p => p.slice()) : defaultPts();
+    renderStageMsg(); drawOverlay();
+  }
+  function defaultPts() {
+    const w = vision.video.videoWidth, h = vision.video.videoHeight, r = Math.min(w, h) * 0.3;
+    return [[w / 2, h / 2 - r], [w / 2 + r, h / 2], [w / 2, h / 2 + r], [w / 2 - r, h / 2]].map(([x, y]) => [x / w, y / h]);
+  }
+  // Board rings + wires through the current points, plus draggable handles (camera tab) or found tips.
+  function drawOverlay(svg, handles) {
+    svg = svg || $('#ov'); if (handles === undefined) handles = svg.id === 'ov';
+    const w = vision.video.videoWidth, h = vision.video.videoHeight; if (!w) return;
+    const pts = handles ? cam.pts : settings.cal && settings.cal.pts; if (!pts) { svg.innerHTML = ''; return; }
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    const px = pts.map(([u, v]) => [u * w, v * h]);
+    const Hib = O.homography(px, O.CAL_TARGETS), Hbi = Hib && O.invert(Hib);
+    let s = '';
+    if (Hbi) {
+      const P = (x, y) => O.apply(Hbi, x, y).map(v => v.toFixed(1)).join(' ');
+      [O.R.bull, O.R.outer, O.R.tripleIn, O.R.tripleOut, O.R.doubleIn, O.R.doubleOut].forEach(r => {
+        let d = ''; for (let a = 0; a <= 360; a += 4) { const t = a * Math.PI / 180; d += (a ? 'L' : 'M') + P(r * Math.cos(t), r * Math.sin(t)); }
+        s += `<path class="ring" d="${d}"/>`; });
+      let wd = ''; for (let i = 0; i < 20; i++) { const t = (81 - i * 18) * Math.PI / 180; wd += `M${P(O.R.outer * Math.cos(t), O.R.outer * Math.sin(t))}L${P(O.R.doubleOut * Math.cos(t), O.R.doubleOut * Math.sin(t))}`; }
+      s += `<path class="wire" d="${wd}"/>`;
+    }
+    const sc = Math.max(w, h) / 640;
+    if (handles) px.forEach(([x, y], i) => {
+      s += `<g class="h" data-i="${i}"><circle class="hit" cx="${x}" cy="${y}" r="${34 * sc}"/><circle class="ring2" cx="${x}" cy="${y}" r="${9 * sc}"/><text x="${x}" y="${y - 22 * sc}" font-size="${15 * sc}">${O.CAL_NAMES[i]}</text></g>`; });
+    const tips = handles ? cam.tips : (vision.last && Date.now() - vision.last.at < 15000 ? vision.last.darts : []);
+    tips.forEach(t => { s += `<circle class="tip" cx="${t.img.x * w}" cy="${t.img.y * h}" r="${7 * sc}"/>`; });
+    svg.innerHTML = s;
+  }
+  // Dragging the calibration points, with a magnifier
+  (function () {
+    const svg = $('#ov'), loupe = $('#loupe'), lc = loupe.getContext('2d');
+    const toVid = (e) => { const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return [p.x, p.y]; };
+    let grabOff = [0, 0];
+    svg.addEventListener('pointerdown', e => {
+      const g = e.target.closest('.h'); if (!g) return;
+      cam.drag = +g.dataset.i; svg.setPointerCapture(e.pointerId);
+      const w = vision.video.videoWidth, h = vision.video.videoHeight, [x, y] = toVid(e);
+      grabOff = [cam.pts[cam.drag][0] * w - x, cam.pts[cam.drag][1] * h - y];
+      showLoupe(e); e.preventDefault();
+    });
+    svg.addEventListener('pointermove', e => {
+      if (cam.drag < 0) return;
+      const w = vision.video.videoWidth, h = vision.video.videoHeight, [x, y] = toVid(e);
+      cam.pts[cam.drag] = [Math.min(1, Math.max(0, (x + grabOff[0]) / w)), Math.min(1, Math.max(0, (y + grabOff[1]) / h))];
+      drawOverlay(); showLoupe(e);
+    });
+    const end = () => { cam.drag = -1; loupe.classList.remove('on'); };
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => svg.addEventListener(ev, end));
+    window.addEventListener('blur', end);
+    function showLoupe(e) {
+      const st = $('#stage').getBoundingClientRect(), w = vision.video.videoWidth, h = vision.video.videoHeight;
+      const k = Math.min(st.width / w, st.height / h), shown = 40 / k;  // 40 css px of picture, 3x bigger
+      const [u, v] = cam.pts[cam.drag], cx = u * w, cy = v * h;
+      lc.clearRect(0, 0, 240, 240);
+      try { lc.drawImage(vision.video, cx - shown / 2, cy - shown / 2, shown, shown, 0, 0, 240, 240); } catch (err) { }
+      lc.strokeStyle = '#F7A14A'; lc.lineWidth = 2; lc.beginPath(); lc.moveTo(120, 96); lc.lineTo(120, 144); lc.moveTo(96, 120); lc.lineTo(144, 120); lc.stroke();
+      let lx = e.clientX - st.left - 60, ly = e.clientY - st.top - 170;
+      if (ly < 4) ly = e.clientY - st.top + 50;
+      loupe.style.left = Math.max(4, Math.min(st.width - 124, lx)) + 'px'; loupe.style.top = ly + 'px';
+      loupe.classList.add('on');
+    }
+  })();
+  $('#calReset').onclick = () => { cam.pts = defaultPts(); drawOverlay(); };
+  $('#calSave').onclick = () => {
+    const px = cam.pts.map(([u, v]) => [u, v]);
+    if (!O.homography(px, O.CAL_TARGETS)) { toast('Those points don’t make a board — spread them out'); return; }
+    const prev = settings.cal;
+    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() };
+    saveSettings(); vision.setCalibration(settings.cal); renderStageMsg();
+    toast('Calibration saved', () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
+  };
+  $('#camTest').onclick = () => cam.testing ? stopTest() : startTest();
+  function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); $('#camTest').textContent = 'Stop test'; renderReadout(); }
+  function stopTest() { cam.testing = false; cam.tips = []; vision.setMode('idle'); $('#camTest').textContent = 'Test detection'; renderReadout(); drawOverlay(); }
+  function renderReadout() {
+    const r = $('#readout');
+    if (!cam.testing) { r.innerHTML = ''; return; }
+    r.innerHTML = cam.tips.length ? cam.tips.map(t => `<span class="pill success boxed">${O.label(t)}</span>`).join('') + `<span class="faint boxed" style="font-size:12px;height:24px">Pull the darts to clear</span>`
+      : `<span class="pill ok boxed">Watching</span><span class="faint boxed" style="font-size:12px;height:24px">Throw a dart</span>`;
+    if (cam.tips.length) vision.setMode('removal');
+  }
+  $('#sens').oninput = e => { settings.thr = 60 - +e.target.value; vision.thr = settings.thr; saveSettings(); };
+  $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
+  $('#rebase').onclick = () => { vision.rebase(); toast('Empty board re-taken'); };
+  $('#setVoice').onchange = e => { settings.voice = e.target.checked; saveSettings(); if (settings.voice) speak('Caller on'); };
+  $('#setAwake').onchange = e => { settings.awake = e.target.checked; saveSettings(); };
+
+  /* backup */
+  $('#exportBtn').onclick = () => {
+    const data = { app: 'oche', version: VERSION, exported: new Date().toISOString(), settings, roster, history };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    const d = new Date(); a.download = `oche-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  $('#importFile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (data.app !== 'oche' || !Array.isArray(data.history) || !Array.isArray(data.roster)) throw new Error('not an Oche backup');
+      settings = Object.assign(settings, data.settings || {}); roster = data.roster; history = data.history;
+      saveSettings(); store.set('roster', roster); store.set('history', history);
+      if (settings.cal) vision.setCalibration(settings.cal);
+      toast(`Restored ${history.length} games and ${roster.length} players`);
+    } catch (err) { toast('That file is not an Oche backup'); }
+  };
+  $('#wipeBtn').onclick = () => openSheet(`<h3 id="sheetTitle">Delete all data?</h3><p class="lead">Players, ${history.length} finished games and the calibration are removed from this phone. Export a backup first if you want to keep them.</p>
+    <div class="row"><button class="btn ghost" type="button" id="wNo">Keep data</button><button class="btn danger" type="button" id="wYes">Delete everything</button></div>`, sh => {
+    $('#wNo', sh).onclick = closeSheet;
+    $('#wYes', sh).onclick = () => { ['settings', 'roster', 'history', 'current'].forEach(k => store.del(k)); location.reload(); };
+  });
+
+  /* ======================= HISTORY ======================= */
+  function renderHistory() {
+    const box = $('#hlist');
+    $('#histSub').textContent = history.length ? `${history.length} finished game${history.length === 1 ? '' : 's'} on this phone` : 'Finished games on this phone';
+    if (!history.length) { box.innerHTML = '<p class="empty">No finished games yet. Play one from the Play tab and it shows up here.</p>'; return; }
+    const shown = history.slice(0, histLimit);
+    box.innerHTML = shown.map((r, i) => { const w = r.players[r.winner];
+      return `<button class="hrow" type="button" data-i="${i}"><b>${esc(r.players.map(p => p.name).join(' · '))}</b><small>${esc(gameTitle(r))} · ${df.format(new Date(r.finished))}</small><span class="pill success boxed" title="${esc(w ? w.name : '')}">${esc(w ? w.name : '—')}</span></button>`; }).join('')
+      + (history.length > histLimit ? `<button class="btn ghost" type="button" id="more" style="align-self:center;margin-top:8px">Show more</button>` : '');
+    $$('.hrow', box).forEach(b => b.onclick = () => showGame(+b.dataset.i));
+    const m = $('#more'); if (m) m.onclick = () => { histLimit += 50; renderHistory(); };
+  }
+  let histLimit = 50;
+  function showGame(i) {
+    const r = history[i], g = fromRec(r), S = O.replay(g);
+    const bull = r.bull && r.bull.length ? `<p class="lead" style="margin-top:16px">Bull-off: ${r.bull.map(b => { const p = r.players.find(x => x.id === b.player); return `${esc(p ? p.name : '?')} ${b.dist < 999 ? nf1.format(b.dist) + ' mm' : 'miss'}`; }).join(' · ')}</p>` : '';
+    const legs = g.type === 'x01' && S.legLog.length > 1 ? `<p class="lead" style="margin-top:16px">${S.legLog.map((l, k) => `Leg ${k + 1}: ${esc(g.players[l.winner].name)} (${l.darts} darts, ${l.checkout} out)`).join('<br>')}</p>` : '';
+    openSheet(`<h3 id="sheetTitle">${esc(gameTitle(g))}</h3><p class="lead">${df.format(new Date(r.finished))} · ${esc(g.players[S.winner] ? g.players[S.winner].name : '')} won</p>${resultTable(g, S)}${legs}${bull}
+      <div class="row"><button class="btn danger" type="button" id="hDel"><svg class="i"><use href="#i-trash"/></svg>Delete game</button><button class="btn ghost" type="button" id="hClose">Close</button></div>`, sh => {
+      $('#hClose', sh).onclick = closeSheet;
+      $('#hDel', sh).onclick = () => { const rec = history.splice(i, 1)[0]; store.set('history', history); closeSheet(); renderHistory();
+        toast('Game deleted', () => { history.splice(i, 0, rec); store.set('history', history); renderHistory(); }); };
+    });
+  }
+
+  /* ======================= STATS ======================= */
+  let statPlayer = null;
+  function renderStats() {
+    const box = $('#statsBody');
+    const ids = []; history.forEach(r => r.players.forEach(p => { if (!ids.includes(p.id)) ids.push(p.id); }));
+    if (!ids.length) { box.innerHTML = '<p class="empty">No stats yet. Finish a game and each player’s averages, checkouts and 180s appear here.</p>'; return; }
+    if (!ids.includes(statPlayer)) statPlayer = ids[0];
+    const nameOf = id => { const p = roster.find(x => x.id === id); if (p) return p.name; for (const r of history) { const q = r.players.find(x => x.id === id); if (q) return q.name; } return '?'; };
+    const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, n180: 0, n140: 0, n100: 0, best: 0, series: [] },
+      a: { games: 0, wins: 0, best: 0, hits: 0, darts: 0 }, k: { games: 0, wins: 0, taken: 0 } };
+    history.slice().reverse().forEach(r => {
+      const k = r.players.findIndex(p => p.id === statPlayer); if (k < 0) return;
+      const g = fromRec(r), S = O.replay(g), st = S.stats[k], won = S.winner === k;
+      if (g.type === 'x01') { const x = A.x; x.games++; x.wins += won; x.darts += st.darts; x.points += st.points; x.f9p += st.f9Points; x.f9d += st.f9Darts;
+        x.coH += st.coHits; x.coA += st.coAttempts; x.hi = Math.max(x.hi, st.highCo); x.n180 += st.n180; x.n140 += st.n140; x.n100 += st.n100;
+        if (st.bestLeg) x.best = x.best ? Math.min(x.best, st.bestLeg) : st.bestLeg;
+        if (st.darts) x.series.push({ v: st.points / st.darts * 3, t: r.finished }); }
+      if (g.type === 'atc') { const a = A.a; a.games++; a.wins += won; a.hits += st.hits; a.darts += st.darts; if (won) a.best = a.best ? Math.min(a.best, st.darts) : st.darts; }
+      if (g.type === 'killer') { const q = A.k; q.games++; q.wins += won; q.taken += st.lifeTaken; }
+    });
+    const tileH = (lbl, val, unit) => `<div class="mini"><small>${lbl}</small><strong>${val}</strong>${unit ? `<span>${unit}</span>` : ''}</div>`;
+    const x = A.x;
+    let html = `<div id="spSel" style="margin-bottom:24px"></div>`;
+    if (x.games) {
+      html += `<div class="sub">X01 <small>${x.games} game${x.games === 1 ? '' : 's'} · ${x.wins} won</small></div>
+      <div class="kv">${tileH('3-dart average', nf1.format(x.darts ? x.points / x.darts * 3 : 0))}${tileH('First 9 average', nf1.format(x.f9d ? x.f9p / x.f9d * 3 : 0))}${tileH('Checkout', x.coA ? nf0.format(x.coH / x.coA * 100) : '—', x.coA ? '%' : '')}
+        ${tileH('Highest checkout', x.hi || '—')}${tileH('Best leg', x.best || '—', x.best ? 'darts' : '')}${tileH('180s', x.n180)}${tileH('140+', x.n140)}${tileH('100+', x.n100)}${tileH('Darts thrown', nf0.format(x.darts))}</div>
+      <div class="card" style="margin-top:16px"><div class="body"><div class="sub" style="padding:0">3-dart average per game</div><div class="chartbox" id="avgChart"></div></div></div>`;
+    }
+    if (A.a.games) html += `<div class="sub" style="margin-top:32px">Around the Clock <small>${A.a.games} game${A.a.games === 1 ? '' : 's'} · ${A.a.wins} won</small></div>
+      <div class="kv">${tileH('Fastest finish', A.a.best || '—', A.a.best ? 'darts' : '')}${tileH('Hit rate', A.a.darts ? nf0.format(A.a.hits / A.a.darts * 100) : '—', A.a.darts ? '%' : '')}${tileH('Darts thrown', nf0.format(A.a.darts))}</div>`;
+    if (A.k.games) html += `<div class="sub" style="margin-top:32px">Killer <small>${A.k.games} game${A.k.games === 1 ? '' : 's'}</small></div>
+      <div class="kv">${tileH('Wins', A.k.wins)}${tileH('Lives taken', A.k.taken)}${tileH('Win rate', nf0.format(A.k.wins / A.k.games * 100), '%')}</div>`;
+    box.innerHTML = html;
+    const host = $('#spSel'); const lab = document.createElement('label'); lab.textContent = 'Player'; host.appendChild(lab);
+    host.appendChild(dropdown(ids.map(id => ({ v: id, t: nameOf(id) })), statPlayer, v => { statPlayer = v; renderStats(); }));
+    if (x.series.length) drawAvgChart($('#avgChart'), x.series);
+  }
+  function drawAvgChart(host, series) {
+    const draw = () => {
+      const W = host.clientWidth, H = host.clientHeight; if (!W) return;
+      const padL = 32, padR = 12, padT = 12, padB = 24;
+      const vals = series.map(s => s.v), lo = Math.max(0, Math.floor((Math.min(...vals) - 5) / 10) * 10), hi = Math.ceil((Math.max(...vals) + 5) / 10) * 10;
+      const X = i => series.length === 1 ? (padL + W - padR) / 2 : padL + i * (W - padL - padR) / (series.length - 1);
+      const Y = v => padT + (hi - v) * (H - padT - padB) / Math.max(1, hi - lo);
+      let grid = ''; const step = (hi - lo) > 40 ? 20 : 10;
+      for (let v = lo; v <= hi; v += step) grid += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+      const d = series.map((s, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(s.v).toFixed(1)}`).join('');
+      const L = series.length - 1;
+      host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="3-dart average per game, latest ${nf1.format(series[L].v)}"><g class="grid">${grid}</g><path class="ln" d="${d}"/><circle class="glow" cx="${X(L)}" cy="${Y(series[L].v)}" r="9"/><circle class="pt" cx="${X(L)}" cy="${Y(series[L].v)}" r="3.5"/><text x="${X(L)}" y="${Y(series[L].v) - 12}" text-anchor="${L ? 'end' : 'middle'}" style="fill:var(--text)">${nf1.format(series[L].v)}</text><text x="${padL}" y="${H - 4}">Oldest</text><text x="${W - padR}" y="${H - 4}" text-anchor="end">Latest</text></svg>`;
+    };
+    draw(); const ro = new ResizeObserver(draw); ro.observe(host);
+  }
+
+  /* ---------- start ---------- */
+  showView('play');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  window.__oche = { play, vision, settings, O };   // for debugging
+})();
