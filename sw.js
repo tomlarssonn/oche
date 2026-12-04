@@ -1,6 +1,6 @@
 /* Oche service worker: keeps the app working offline. Bump VERSION on every release. */
-const VERSION = 'oche-0.4.0';
-const FILES = ['./', 'index.html', 'js/core.js', 'js/vision.js', 'js/app.js', 'manifest.webmanifest',
+const VERSION = 'oche-0.5.0';
+const FILES = ['./', 'index.html', 'js/core.js', 'js/vision.js', 'js/link.js', 'js/peerjs.min.js', 'js/app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

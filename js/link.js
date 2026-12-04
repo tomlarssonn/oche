@@ -1,0 +1,165 @@
+/* Oche link: iPhone as the camera, iPad as the scoreboard.
+   The camera device registers under a short code on the PeerJS relay; the scoreboard types the code and connects.
+   The relay only introduces the two devices. Darts and video then go directly between them (WebRTC). */
+(function (root) {
+  'use strict';
+  const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const newCode = () => Array.from({ length: 6 }, () => ALPHA[Math.floor(Math.random() * ALPHA.length)]).join('');
+  const peerId = (code) => 'oche-cam-' + String(code).toUpperCase();
+  const cleanCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+
+  class Emitter {
+    constructor() { this.listeners = {}; }
+    on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+    emit(ev, d) { (this.listeners[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error(e); } }); }
+  }
+  const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img });
+  const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref } : null;
+
+  /* ---------- Camera side (iPhone): runs the detector, takes orders from the scoreboard ---------- */
+  class CameraHost extends Emitter {
+    constructor(vision, code, peerOpts) {
+      super(); this.v = vision; this.code = code; this.peerOpts = peerOpts || {}; this.conn = null; this.state = 'off'; this.diagOn = false;
+      vision.on('status', s => this.send({ t: 'status', s }));
+      vision.on('darts', ds => this.send({ t: 'darts', darts: ds.map(slimDart) }));
+      vision.on('cleared', () => this.send({ t: 'cleared' }));
+      vision.on('realigned', r => this.send({ t: 'realigned', cal: slimCal(r.cal), auto: !!r.auto, shift: r.shift || 0 }));
+      let dT = 0;
+      vision.on('diag', d => { if (!this.diagOn) return; const now = Date.now(); if (now - dT < 300) return; dT = now;
+        this.send({ t: 'diag', d: { fps: d.fps, shake: d.shake && { dx: d.shake.dx, dy: d.shake.dy, ok: d.shake.ok }, noise: d.noise, thr: d.thr, motion: d.motion, change: d.change, minPx: d.minPx, area: d.area, frozen: d.frozen } }); });
+    }
+    setState(s) { if (s !== this.state) { this.state = s; this.emit('state', s); } }
+    start() {
+      if (this.peer && !this.peer.destroyed) return;
+      if (!root.Peer) { this.setState('nolib'); return; }
+      this.setState('connecting');
+      const p = this.peer = new root.Peer(peerId(this.code), Object.assign({ debug: 1 }, this.peerOpts));
+      p.on('open', () => this.setState(this.conn && this.conn.open ? 'connected' : 'waiting'));
+      p.on('connection', c => {
+        if (this.conn && this.conn !== c) { try { this.conn.close(); } catch (e) { } }
+        this.conn = c;
+        c.on('open', () => { this.setState('connected'); this.hello(); this.emit('board', c.metadata || {}); });
+        c.on('data', m => this.handle(m));
+        c.on('close', () => { if (this.conn === c) { this.conn = null; this.stopVideo(); this.v.setMode('idle'); this.diagOn = false; this.setState(p.disconnected ? 'offline' : 'waiting'); } });
+      });
+      p.on('error', e => {
+        if (e.type === 'unavailable-id') { this.setState('taken'); this.emit('taken'); return; }
+        if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) { this.setState('offline'); this.retry(); }
+      });
+      p.on('disconnected', () => { if (!(this.conn && this.conn.open)) this.setState('offline'); this.retry(); });
+    }
+    retry() {
+      clearTimeout(this.rt);
+      this.rt = setTimeout(() => {
+        if (!this.peer || this.peer.destroyed) { this.peer = null; this.start(); }
+        else if (this.peer.disconnected) { try { this.peer.reconnect(); } catch (e) { this.peer.destroy(); this.peer = null; this.start(); } }
+      }, 4000);
+    }
+    stop() { clearTimeout(this.rt); this.stopVideo(); if (this.peer) this.peer.destroy(); this.peer = null; this.conn = null; this.setState('off'); }
+    send(m) { if (this.conn && this.conn.open) { try { this.conn.send(m); } catch (e) { } } }
+    hello() {
+      this.send({ t: 'hello', running: this.v.running, landscape: this.v.running ? this.v.landscape : null, cal: slimCal(this.v.cal), status: this.v.status });
+    }
+    startVideo() {
+      if (!this.conn || !this.v.stream || !this.peer) return;
+      this.stopVideo();
+      this.call = this.peer.call(this.conn.peer, this.v.stream);
+    }
+    stopVideo() { if (this.call) { try { this.call.close(); } catch (e) { } this.call = null; } }
+    async handle(m) {
+      if (!m || typeof m !== 'object') return;
+      const v = this.v;
+      if (m.t === 'mode' && ['idle', 'watch', 'removal'].includes(m.m)) { if (!v.running) await v.start(); v.setMode(m.m); this.hello(); }
+      else if (m.t === 'start') { const ok = await v.start(); this.hello(); this.send({ t: 'started', ok }); }
+      else if (m.t === 'rebase') { v.rebase(); if (v.cal && v.calOk()) { const ref = v.captureRef(); if (ref) { v.cal.ref = ref; this.emit('cal', v.cal); } } }
+      else if (m.t === 'find') { if (!v.running) await v.start(); const r = v.autoFind(); this.send({ t: 'found', id: m.id, r: r.pts ? { pts: r.pts, quality: r.quality } : { error: r.error } }); }
+      else if (m.t === 'setcal' && Array.isArray(m.pts) && m.pts.length === 4) {
+        const cal = { pts: m.pts.map(p => [+p[0], +p[1]]), landscape: v.landscape, at: Date.now() };
+        v.setCalibration(cal); const ref = v.captureRef(); if (ref) cal.ref = ref;
+        this.emit('cal', cal); this.send({ t: 'cal', id: m.id, cal: slimCal(cal) });
+      }
+      else if (m.t === 'video') { if (m.on) { if (!v.running) await v.start(); this.startVideo(); } else this.stopVideo(); }
+      else if (m.t === 'diag') this.diagOn = !!m.on;
+      else if (m.t === 'settings') { if (typeof m.thr === 'number') v.thr = m.thr; if (typeof m.minFrac === 'number') v.minFrac = m.minFrac; this.emit('settings', m); }
+    }
+  }
+
+  /* ---------- Scoreboard side (iPad): looks like a local Vision to the rest of the app ---------- */
+  class RemoteVision extends Emitter {
+    constructor(code, peerOpts) {
+      super(); this.code = code || ''; this.peerOpts = peerOpts || {};
+      this.video = document.createElement('video'); this.video.setAttribute('playsinline', ''); this.video.muted = true; this.video.autoplay = true;
+      this.status = 'offline'; this.running = false; this.cal = null; this.last = null; this.mode = 'idle'; this.remote = true;
+      this._thr = 14; this._minFrac = 0.0012; this.waiters = {}; this.seq = 0; this.camLandscape = null;
+    }
+    setStatus(s) { if (s !== this.status) { this.status = s; this.emit('status', s); } }
+    get landscape() { return this.camLandscape != null ? this.camLandscape : (this.cal ? this.cal.landscape : true); }
+    get thr() { return this._thr; } set thr(v) { this._thr = v; this.send({ t: 'settings', thr: v }); }
+    get minFrac() { return this._minFrac; } set minFrac(v) { this._minFrac = v; this.send({ t: 'settings', minFrac: v }); }
+    setCode(code) { if (code !== this.code) { this.code = code; this.disconnect(); } }
+    ensurePeer() {
+      if (this.peer && !this.peer.destroyed) return Promise.resolve(this.peer);
+      if (!root.Peer) return Promise.reject(new Error('nolib'));
+      return new Promise((res, rej) => {
+        const p = this.peer = new root.Peer(Object.assign({ debug: 1 }, this.peerOpts));
+        const t = setTimeout(() => rej(new Error('timeout')), 9000);
+        p.on('open', () => { clearTimeout(t); res(p); });
+        p.on('call', call => { call.answer(); call.on('stream', s => { this.video.srcObject = s; this.video.play().catch(() => { }); this.emit('video', true); }); call.on('close', () => this.emit('video', false)); });
+        p.on('error', e => {
+          if (e.type === 'peer-unavailable') { this.setStatus('nocamera'); this.running = false; this.scheduleRetry(); }
+          else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) { this.setStatus('offline'); this.scheduleRetry(); }
+          clearTimeout(t); rej(e);
+        });
+        p.on('disconnected', () => { setTimeout(() => { if (p.disconnected && !p.destroyed) { try { p.reconnect(); } catch (e) { } } }, 2000); });
+      });
+    }
+    scheduleRetry() { clearTimeout(this.rt); if (this.wantLink) this.rt = setTimeout(() => this.connect().catch(() => { }), 5000); }
+    connect() {
+      if (!this.code) { this.setStatus('nocode'); return Promise.resolve(false); }
+      if (this.conn && this.conn.open) return Promise.resolve(true);
+      this.wantLink = true; this.setStatus('linking');
+      return this.ensurePeer().then(p => new Promise(res => {
+        const c = this.conn = p.connect(peerId(this.code), { reliable: true, metadata: { app: 'oche' } });
+        const t = setTimeout(() => { if (!c.open) { this.setStatus(this.status === 'nocamera' ? 'nocamera' : 'offline'); res(false); this.scheduleRetry(); } }, 9000);
+        c.on('open', () => { clearTimeout(t); this.running = true; this.setStatus('ready'); this.send({ t: 'mode', m: this.mode }); this.send({ t: 'settings', thr: this._thr, minFrac: this._minFrac }); if (this.wantVideo) this.send({ t: 'video', on: true }); if (this.wantDiag) this.send({ t: 'diag', on: true }); this.emit('link', true); res(true); });
+        c.on('data', m => this.handle(m));
+        c.on('close', () => { if (this.conn === c) { this.conn = null; this.running = false; this.setStatus('offline'); this.emit('link', false); this.scheduleRetry(); } });
+      })).catch(() => false);
+    }
+    disconnect() { this.wantLink = false; clearTimeout(this.rt); if (this.conn) { try { this.conn.close(); } catch (e) { } } this.conn = null; this.running = false; this.setStatus('offline'); }
+    send(m) { if (this.conn && this.conn.open) { try { this.conn.send(m); return true; } catch (e) { } } return false; }
+    ask(m, timeout) {
+      const id = ++this.seq; m.id = id;
+      return new Promise(res => { this.waiters[id] = res; if (!this.send(m)) { delete this.waiters[id]; res(null); return; }
+        setTimeout(() => { if (this.waiters[id]) { delete this.waiters[id]; res(null); } }, timeout || 12000); });
+    }
+    handle(m) {
+      if (!m || typeof m !== 'object') return;
+      if (m.id && this.waiters[m.id]) { const w = this.waiters[m.id]; delete this.waiters[m.id]; w(m); }
+      switch (m.t) {
+        case 'hello': this.camLandscape = m.landscape; if (m.cal) { this.cal = m.cal; this.emit('cal', m.cal); } if (m.status) this.setStatus(m.status === 'off' ? 'ready' : m.status); break;
+        case 'status': this.setStatus(m.s === 'off' ? 'ready' : m.s); break;
+        case 'darts': this.last = { darts: m.darts, at: Date.now() }; this.emit('darts', m.darts); break;
+        case 'cleared': this.emit('cleared'); break;
+        case 'realigned': this.cal = m.cal; this.emit('cal', m.cal); this.emit('realigned', { cal: m.cal, auto: m.auto, shift: m.shift }); break;
+        case 'cal': this.cal = m.cal; this.emit('cal', m.cal); break;
+        case 'diag': this.emit('diag', m.d); break;
+      }
+    }
+    /* Vision-like API used by the app */
+    async start() { this.wantLink = true; return this.connect(); }
+    stop() { this.setMode('idle'); this.setVideo(false); }
+    setMode(m) { this.mode = m; this.send({ t: 'mode', m }); }
+    rebase() { this.send({ t: 'rebase' }); }
+    setCalibration(cal) { if (cal) this.cal = cal; }
+    calOk() { return this.running && !!this.cal; }
+    captureRef() { return null; }
+    async autoFind() { const r = await this.ask({ t: 'find' }); return r ? r.r : { error: 'link' }; }
+    async saveCal(pts) { const r = await this.ask({ t: 'setcal', pts }); if (r && r.cal) { this.cal = r.cal; return r.cal; } return null; }
+    setVideo(on) { this.wantVideo = on; this.send({ t: 'video', on }); if (!on) this.video.srcObject = null; }
+    setDiag(on) { this.wantDiag = on; this.send({ t: 'diag', on }); }
+  }
+
+  const api = { CameraHost, RemoteVision, newCode, cleanCode, peerId };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheLink = api;
+})(typeof window !== 'undefined' ? window : this);

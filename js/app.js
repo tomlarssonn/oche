@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -112,7 +112,7 @@
       if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
     } catch (e) { wakeLock = null; }
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && play.phase !== 'setup') keepAwake(true); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (play.phase !== 'setup' || (settings.role || 'solo') === 'camera')) keepAwake(true); });
 
   /* ---------- board drawing ---------- */
   function wedge(r0, r1, a0, a1) {
@@ -156,15 +156,31 @@
   const dartPos = (d) => (d.x != null ? { x: d.x, y: d.y } : O.pointFor(d));
 
   /* ---------- camera ---------- */
-  const vision = new V.Vision();
+  // Device role: 'solo' (scores and films), 'board' (scoreboard, camera on another device), 'camera' (camera only)
+  const LINK = window.OcheLink, ROLE = settings.role || 'solo', peerOpts = settings.peer || {};
+  const vision = ROLE === 'board' ? new LINK.RemoteVision(settings.linkCode, peerOpts) : new V.Vision();
   vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000;
   if (settings.cal) vision.setCalibration(settings.cal);
+  let host = null;
+  if (ROLE === 'camera') {
+    if (!settings.camCode) { settings.camCode = LINK.newCode(); saveSettings(); }
+    host = new LINK.CameraHost(vision, settings.camCode, peerOpts);
+    host.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.running) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    host.on('settings', m => { if (typeof m.thr === 'number') settings.thr = m.thr; if (typeof m.minFrac === 'number') settings.minSize = Math.round(m.minFrac * 10000); saveSettings(); });
+    host.on('taken', () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); });
+    host.on('state', () => { renderRoleCard(); renderDim(); });
+  }
+  if (ROLE === 'board') {
+    vision.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.video.videoWidth && cam.drag < 0) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    vision.on('link', () => { renderRoleCard(); renderSetupCam(); if (view === 'camera' && vision.running) vision.setVideo(true); });
+    vision.video.addEventListener('loadedmetadata', () => { if (view === 'camera') camReady(); else if (miniOn) drawOverlay($('#miniOv'), false); });
+  }
   $('#camHolder').appendChild(vision.video);
   const pill = $('#camPill');
   const PILL = { off: 'Camera off', ready: 'Camera ready', watching: 'Watching', moving: 'Movement', pull: 'Pull darts', blocked: 'View blocked',
-    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', moved: 'Camera moved', frozen: 'Picture frozen', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
+    uncalibrated: 'Not calibrated', offline: 'Camera offline', nocamera: 'Camera not found', linking: 'Connecting…', nocode: 'No camera code', orientation: 'Rotate phone', moved: 'Camera moved', frozen: 'Picture frozen', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
   function setPill(s) { pill.dataset.s = s; pill.textContent = PILL[s] || s; }
-  vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); if (play.phase === 'match') renderMatchState(); });
+  vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); renderRoleCard(); renderDim(); if (play.phase === 'match') renderMatchState(); });
   pill.addEventListener('click', () => {
     if (play.phase === 'match') { toggleMiniCam(); return; }
     if (play.phase === 'setup') showView('camera');
@@ -222,10 +238,14 @@
     $$('#gameTiles .tile').forEach(t => t.onclick = () => { settings.game = t.dataset.g; saveSettings(); renderSetup(); });
     renderRules(); renderPlayers();
     $('#optBull').checked = settings.bull;
-    const camOk = !!settings.cal;
-    $('#optCam').disabled = !camOk; $('#optCam').checked = camOk && settings.useCam;
-    $('#camHint').textContent = camOk ? 'Darts are found and scored automatically' : 'Calibrate it in the Camera tab first';
+    renderSetupCam();
     $('#startErr').hidden = true;
+  }
+  function renderSetupCam() {
+    const camOk = ROLE === 'board' ? !!settings.linkCode : !!settings.cal;
+    $('#optCam').disabled = !camOk; $('#optCam').checked = camOk && settings.useCam;
+    $('#camHint').textContent = ROLE === 'board' ? (settings.linkCode ? `Uses the camera device (code ${settings.linkCode})` : 'Connect a camera device in the Camera tab first')
+      : camOk ? 'Darts are found and scored automatically' : 'Calibrate it in the Camera tab first';
   }
   function renderRules() {
     if (!GAMES[settings.game]) settings.game = 'x501';
@@ -304,7 +324,7 @@
     play.useCam = !!withCam;
     if (play.useCam) {
       const ok = await vision.start();
-      if (!ok) { play.useCam = false; toast('Camera unavailable — scoring by tapping instead'); }
+      if (!ok) { play.useCam = false; toast(ROLE === 'board' ? 'Camera device not reachable — check that it is in camera mode. Scoring by tapping for now' : 'Camera unavailable — scoring by tapping instead'); }
     }
     const base = { id: uid(), type: spec.type, opts: spec.opts, created: Date.now(), darts: [] };
     if (withBull) {
@@ -602,7 +622,8 @@
     if (miniOn) {
       box.innerHTML = `<div class="stage${vision.landscape ? '' : ' portrait'}"><svg class="ov" id="miniOv"></svg></div>`;
       mountVideo(box.firstChild); drawOverlay($('#miniOv'), false);
-    } else mountVideo($('#camHolder'));
+      if (vision.remote) vision.setVideo(true);
+    } else { mountVideo($('#camHolder')); if (vision.remote) vision.setVideo(false); }
   }
   $('#mCam').onclick = toggleMiniCam;
 
@@ -612,12 +633,16 @@
     mountVideo($('#stage'));
     $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize;
     $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake;
-    $('#ver').textContent = `Oche ${VERSION} · everything stays on this phone`;
-    if (vision.running) camReady(); else renderStageMsg();
+    $('#ver').textContent = `Oche ${VERSION} · ` + (ROLE === 'solo' ? 'everything stays on this device' : 'darts and video go directly between your devices');
+    $('#camStart').textContent = ROLE === 'board' ? 'Connect to camera' : 'Start camera';
+    renderRoleCard();
+    if (vision.remote) { if (vision.running) vision.setVideo(true); renderStageMsg(); if (vision.video.videoWidth) camReady(); }
+    else if (vision.running) camReady(); else renderStageMsg();
   }
   function leaveCamera() {
     if (cam.testing) stopTest();
-    if (play.phase === 'setup' && vision.running) vision.stop();
+    if (play.phase === 'setup' && vision.running && ROLE !== 'camera') vision.stop();
+    if (vision.remote && !(miniOn && play.phase === 'match')) vision.setVideo(false);
     if (!miniOn || play.phase !== 'match') mountVideo($('#camHolder'));
     $('#ov').setAttribute('hidden', '');
   }
@@ -625,20 +650,25 @@
     if (view !== 'camera') return;
     const s = vision.status, msg = $('#stageMsg'), ph = $('#stagePh');
     const running = vision.running;
-    ph.hidden = running; $('#ov').toggleAttribute('hidden', !running);
+    const shown = running && (!vision.remote || vision.video.videoWidth > 0);
+    ph.hidden = shown; $('#ov').toggleAttribute('hidden', !shown);
+    $('#camStart').hidden = running;
     ['#calSave', '#calReset', '#camTest', '#calFind'].forEach(id => $(id).disabled = !running);
     $('#camTest').disabled = !running || !settings.cal;
-    msg.textContent = s === 'denied' ? 'Camera access was blocked. Allow it in Settings → Oche (or Safari → Camera), then try again.'
+    msg.textContent = vision.remote ? (running ? 'Waiting for the camera picture…' : s === 'nocamera' ? 'No camera device with that code is online. Open Oche on the iPhone in camera mode.' : 'Not connected to the camera device')
+      : s === 'denied' ? 'Camera access was blocked. Allow it in Settings → Oche (or Safari → Camera), then try again.'
       : s === 'unavailable' || s === 'unsupported' ? 'No camera was found.' : 'The camera is off';
     const note = $('#calNote');
     if (running && settings.cal && settings.cal.landscape !== vision.landscape) { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The phone is turned differently from when you calibrated. Turn it back, or calibrate again.'; }
     else if (running && !settings.cal) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Not calibrated yet: place the four points and save.'; }
     else if (running && s === 'moved') { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The camera moved more than auto-align can fix. Place the points again and save.'; }
-    else if (running && !settings.cal.ref) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Save the calibration again (with the board empty) to turn on auto-align.'; }
+    else if (running && !settings.cal.ref && !settings.cal.hasRef) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Save the calibration again (with the board empty) to turn on auto-align.'; }
     else note.hidden = true;
   }
-  $('#camStart').onclick = async () => { $('#camStart').disabled = true; $('#camStart').textContent = 'Starting…';
-    const ok = await vision.start(); $('#camStart').disabled = false; $('#camStart').textContent = 'Start camera'; if (ok) camReady(); else renderStageMsg(); };
+  $('#camStart').onclick = async () => { const b = $('#camStart'), label = b.textContent; b.disabled = true; b.textContent = vision.remote ? 'Connecting…' : 'Starting…';
+    const ok = await vision.start(); b.disabled = false; b.textContent = label;
+    if (ok && vision.remote) { vision.setVideo(true); renderStageMsg(); return; }
+    if (ok) { camReady(); if (host) host.hello(); } else renderStageMsg(); };
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
     const have = settings.cal && settings.cal.landscape === vision.landscape;
@@ -712,19 +742,26 @@
   function findBoard(quiet) {
     if (!vision.running) return;
     const b = $('#calFind'); b.disabled = true; b.lastChild.textContent = 'Looking…';
-    setTimeout(() => {           // let the button repaint first
-      const r = vision.autoFind();
+    setTimeout(async () => {     // let the button repaint first
+      const r = await vision.autoFind() || { error: 'link' };
       b.disabled = false; b.lastChild.textContent = 'Find board';
       if (r.pts) {
         cam.pts = r.pts; drawOverlay();
         toast(r.quality >= 0.6 ? 'Board found — check the rings, then save' : 'Board found, roughly — check the rings and drag any point that is off');
-      } else if (!quiet) toast(r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
+      } else if (!quiet) toast(r.error === 'link' ? 'No answer from the camera device' : r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
     }, 30);
   }
   $('#calFind').onclick = () => findBoard(false);
-  $('#calSave').onclick = () => {
+  $('#calSave').onclick = async () => {
     const px = cam.pts.map(([u, v]) => [u, v]);
     if (!O.homography(px, O.CAL_TARGETS)) { toast('Those points don’t make a board — spread them out'); return; }
+    if (vision.remote) {
+      const b = $('#calSave'); b.disabled = true;
+      const cal = await vision.saveCal(cam.pts.map(p => p.slice())); b.disabled = false;
+      if (!cal) { toast('No answer from the camera device — try again'); return; }
+      settings.cal = cal; saveSettings(); renderStageMsg();
+      toast(cal.hasRef ? 'Calibration saved on the camera — auto-align is on' : 'Calibration saved on the camera'); return;
+    }
     const prev = settings.cal;
     settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() };
     vision.setCalibration(settings.cal);
@@ -733,8 +770,8 @@
     toast(ref ? 'Calibration saved — auto-align is on' : 'Calibration saved (auto-align needs a clearer view)', () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
   };
   $('#camTest').onclick = () => cam.testing ? stopTest() : startTest();
-  function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); $('#camTest').textContent = 'Stop test'; renderReadout(); }
-  function stopTest() { cam.testing = false; cam.tips = []; vision.setMode('idle'); $('#camTest').textContent = 'Test detection'; renderReadout(); drawOverlay(); }
+  function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); if (vision.remote) vision.setDiag(true); $('#camTest').textContent = 'Stop test'; renderReadout(); }
+  function stopTest() { cam.testing = false; cam.tips = []; vision.setMode('idle'); if (vision.remote) vision.setDiag(false); $('#camTest').textContent = 'Test detection'; renderReadout(); drawOverlay(); }
   let diagT = 0;
   vision.on('diag', d => {
     if (view !== 'camera' || !cam.testing) return;
@@ -756,7 +793,7 @@
   $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
   $('#rebase').onclick = () => {
     vision.rebase();
-    if (settings.cal && vision.running && vision.calOk()) { const ref = vision.captureRef(); if (ref) { settings.cal.ref = ref; vision.cal.ref = ref; saveSettings(); } }
+    if (!vision.remote && settings.cal && vision.running && vision.calOk()) { const ref = vision.captureRef(); if (ref) { settings.cal.ref = ref; vision.cal.ref = ref; saveSettings(); } }
     toast('Empty board re-taken');
   };
   vision.on('realigned', r => {
@@ -767,6 +804,45 @@
   });
   $('#setVoice').onchange = e => { settings.voice = e.target.checked; saveSettings(); if (settings.voice) speak('Caller on'); };
   $('#setAwake').onchange = e => { settings.awake = e.target.checked; saveSettings(); };
+
+  /* ---------- device role card ---------- */
+  const ROLE_OPTS = [{ v: 'solo', t: 'Scoreboard and camera' }, { v: 'board', t: 'Scoreboard only' }, { v: 'camera', t: 'Camera only' }];
+  const HOST_STATE = { off: 'Starting…', connecting: 'Going online…', waiting: 'Waiting for the scoreboard to connect', connected: 'Connected to the scoreboard',
+    offline: 'Offline — needs internet to pair, retrying', taken: 'Code in use, making a new one…', nolib: 'Pairing is not available in this browser' };
+  function renderRoleCard() {
+    const box = $('#roleCard'); if (!box || view !== 'camera') return;
+    if (!box.dataset.built) {
+      box.dataset.built = '1';
+      box.innerHTML = `<div class="opt stackopt" style="padding-top:0"><div>Use this device as<small>Pair an iPhone as the camera with an iPad as the scoreboard</small></div><div id="roleDD"></div></div><div id="roleBody" style="margin-top:8px"></div>`;
+      $('#roleDD').appendChild(dropdown(ROLE_OPTS, ROLE, v => { if (v === ROLE) return; settings.role = v; saveSettings(); location.reload(); }));
+    }
+    const body = $('#roleBody');
+    if (ROLE === 'solo') { body.innerHTML = `<p class="rolehelp">This device films the board and keeps score. To keep the phone still in its holder and score on an iPad, set the phone to <b>Camera only</b> and the iPad to <b>Scoreboard only</b>.</p>`; return; }
+    if (ROLE === 'camera') {
+      const st = host ? host.state : 'off';
+      body.innerHTML = `<div class="faint" style="font-size:13px">Type this code on the scoreboard</div><div class="code" aria-label="Camera code">${esc(settings.camCode)}</div>
+        <div class="linkstate" data-s="${st}">${HOST_STATE[st] || st}</div>
+        <div class="row" style="margin-top:16px"><button class="btn primary" type="button" id="dimBtn">Dim screen</button><button class="btn ghost" type="button" id="newCode">New code</button></div>
+        <p class="rolehelp">Keep Oche open on this phone and plug it in. The scoreboard runs the games; this phone only watches the board.</p>`;
+      $('#dimBtn').onclick = () => { $('#dim').hidden = false; renderDim(); };
+      $('#newCode').onclick = () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); };
+      return;
+    }
+    const st = vision.running ? 'connected' : vision.status === 'linking' ? 'linking' : vision.status === 'nocamera' ? 'nocamera' : 'offline';
+    const txt = { connected: `Connected to camera ${settings.linkCode}`, linking: 'Connecting…', nocamera: 'No camera with that code is online', offline: settings.linkCode ? 'Not connected' : 'Enter the code shown on the camera device' }[st];
+    if (!$('#codeForm')) {
+      body.innerHTML = `<form class="codein" id="codeForm" autocomplete="off"><label class="input"><input id="codeIn" maxlength="6" autocapitalize="characters" spellcheck="false" placeholder="ABC123" aria-label="Camera code" value="${esc(settings.linkCode || '')}"></label><button class="btn primary" type="submit">Connect</button></form>
+        <div class="linkstate" id="linkState"></div>`;
+      $('#codeForm').onsubmit = async e => { e.preventDefault();
+        const code = LINK.cleanCode($('#codeIn').value); $('#codeIn').value = code;
+        if (code.length !== 6) { toast('The code has 6 letters and numbers'); return; }
+        settings.linkCode = code; saveSettings(); vision.setCode(code);
+        const ok = await vision.start(); if (ok) { vision.setVideo(true); toast('Connected to the camera'); } renderRoleCard(); renderSetupCam(); };
+    }
+    const ls = $('#linkState'); ls.dataset.s = st; ls.textContent = txt;
+  }
+  function renderDim() { const d = $('#dim'); if (d.hidden) return; $('#dimState').textContent = (host ? HOST_STATE[host.state] : '') + ' · ' + (PILL[vision.status] || vision.status); }
+  $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
 
   /* backup */
   $('#exportBtn').onclick = () => {
@@ -873,7 +949,16 @@
   }
 
   /* ---------- start ---------- */
-  showView('play');
+  if (ROLE === 'camera') {
+    document.body.classList.add('cam-role');
+    showView('camera');
+    $('#camTitle').firstChild.textContent = 'Camera mode';
+    host.start();
+    vision.start().then(ok => { if (ok) { camReady(); host.hello(); keepAwake(true); } else renderStageMsg(); });
+  } else {
+    showView('play');
+    if (ROLE === 'board' && settings.linkCode) vision.start().then(() => { renderRoleCard(); renderSetupCam(); });
+  }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   window.__oche = { play, vision, settings, O };   // for debugging
 })();
