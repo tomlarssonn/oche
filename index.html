@@ -433,7 +433,7 @@ h2{font-size:26px}
 .cam-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--faint)}
 .cam-pill[data-s="watching"]::before,.cam-pill[data-s="ready"]::before{background:var(--sky)}
 .cam-pill[data-s="hit"]::before{background:var(--leaf)}
-.cam-pill[data-s="pull"]::before,.cam-pill[data-s="blocked"]::before,.cam-pill[data-s="orientation"]::before,.cam-pill[data-s="uncalibrated"]::before{background:var(--ember)}
+.cam-pill[data-s="pull"]::before,.cam-pill[data-s="blocked"]::before,.cam-pill[data-s="orientation"]::before,.cam-pill[data-s="moved"]::before,.cam-pill[data-s="uncalibrated"]::before{background:var(--ember)}
 .cam-pill[data-s="denied"]::before,.cam-pill[data-s="unavailable"]::before,.cam-pill[data-s="unsupported"]::before{background:var(--coral)}
 .cam-pill[data-s="moving"]::before{background:var(--sky);animation:pulse 1s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.3}}
@@ -764,8 +764,8 @@ body.playing .toast{bottom:calc(24px + env(safe-area-inset-bottom,0px))}
       <div class="card"><div class="body">
         <ol class="steps">
           <li>Put the phone on the tripod to the side of the board, about 1 to 1.5 m away, so the whole board is in view.</li>
-          <li>Drag the four points onto the <b>outer edge of the double ring</b>, in the middle of 20, 6, 3 and 11. Hold a point to see it magnified.</li>
-          <li>Check that the blue rings sit on the board's wires, then save.</li>
+          <li>Tap <b>Find board</b> and the app places the four points itself. If one is off, drag it onto the <b>outer edge of the double ring</b> in the middle of 20, 6, 3 or 11 (hold a point to magnify).</li>
+          <li>Check that the blue rings sit on the board's wires, then save with the board empty. If the tripod gets nudged later, the app finds the board again by itself.</li>
         </ol>
       </div></div>
       <div>
@@ -775,6 +775,7 @@ body.playing .toast{bottom:calc(24px + env(safe-area-inset-bottom,0px))}
           <canvas class="loupe" id="loupe" width="240" height="240"></canvas>
         </div>
         <div class="row" style="margin-top:12px">
+          <button class="btn ghost" id="calFind" type="button" disabled><svg class="i"><use href="#i-target"/></svg><span>Find board</span></button>
           <button class="btn primary" id="calSave" type="button" disabled><svg class="i"><use href="#i-check"/></svg>Save calibration</button>
           <button class="btn ghost" id="calReset" type="button" disabled>Reset points</button>
           <button class="btn ghost" id="camTest" type="button" disabled>Test detection</button>

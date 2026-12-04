@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.1.0';
+  const VERSION = '0.3.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -161,7 +161,7 @@
   $('#camHolder').appendChild(vision.video);
   const pill = $('#camPill');
   const PILL = { off: 'Camera off', ready: 'Camera ready', watching: 'Watching', moving: 'Movement', pull: 'Pull darts', blocked: 'View blocked',
-    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
+    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', moved: 'Camera moved', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
   function setPill(s) { pill.dataset.s = s; pill.textContent = PILL[s] || s; }
   vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); if (play.phase === 'match') renderMatchState(); });
   pill.addEventListener('click', () => {
@@ -565,7 +565,7 @@
     el.className = 'state go';
     if (!play.useCam) { el.textContent = `${nm} to throw — tap where each dart lands`; return; }
     const st = vision.status;
-    el.textContent = st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
+    el.textContent = st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
       : `${nm} to throw · dart ${Math.min(3, S.turn.length + 1)}`;
   }
 
@@ -625,21 +625,25 @@
     const s = vision.status, msg = $('#stageMsg'), ph = $('#stagePh');
     const running = vision.running;
     ph.hidden = running; $('#ov').toggleAttribute('hidden', !running);
-    ['#calSave', '#calReset', '#camTest'].forEach(id => $(id).disabled = !running);
+    ['#calSave', '#calReset', '#camTest', '#calFind'].forEach(id => $(id).disabled = !running);
     $('#camTest').disabled = !running || !settings.cal;
     msg.textContent = s === 'denied' ? 'Camera access was blocked. Allow it in Settings → Oche (or Safari → Camera), then try again.'
       : s === 'unavailable' || s === 'unsupported' ? 'No camera was found.' : 'The camera is off';
     const note = $('#calNote');
     if (running && settings.cal && settings.cal.landscape !== vision.landscape) { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The phone is turned differently from when you calibrated. Turn it back, or calibrate again.'; }
     else if (running && !settings.cal) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Not calibrated yet: place the four points and save.'; }
+    else if (running && s === 'moved') { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The camera moved more than auto-align can fix. Place the points again and save.'; }
+    else if (running && !settings.cal.ref) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Save the calibration again (with the board empty) to turn on auto-align.'; }
     else note.hidden = true;
   }
   $('#camStart').onclick = async () => { $('#camStart').disabled = true; $('#camStart').textContent = 'Starting…';
     const ok = await vision.start(); $('#camStart').disabled = false; $('#camStart').textContent = 'Start camera'; if (ok) camReady(); else renderStageMsg(); };
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
-    cam.pts = settings.cal && settings.cal.landscape === vision.landscape ? settings.cal.pts.map(p => p.slice()) : defaultPts();
+    const have = settings.cal && settings.cal.landscape === vision.landscape;
+    cam.pts = have ? settings.cal.pts.map(p => p.slice()) : defaultPts();
     renderStageMsg(); drawOverlay();
+    if (!have) setTimeout(() => findBoard(true), 900);   // first time: try to place the points automatically
   }
   function defaultPts() {
     const w = vision.video.videoWidth, h = vision.video.videoHeight, r = Math.min(w, h) * 0.3;
@@ -704,13 +708,28 @@
     }
   })();
   $('#calReset').onclick = () => { cam.pts = defaultPts(); drawOverlay(); };
+  function findBoard(quiet) {
+    if (!vision.running) return;
+    const b = $('#calFind'); b.disabled = true; b.lastChild.textContent = 'Looking…';
+    setTimeout(() => {           // let the button repaint first
+      const r = vision.autoFind();
+      b.disabled = false; b.lastChild.textContent = 'Find board';
+      if (r.pts) {
+        cam.pts = r.pts; drawOverlay();
+        toast(r.quality >= 0.6 ? 'Board found — check the rings, then save' : 'Board found, roughly — check the rings and drag any point that is off');
+      } else if (!quiet) toast(r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
+    }, 30);
+  }
+  $('#calFind').onclick = () => findBoard(false);
   $('#calSave').onclick = () => {
     const px = cam.pts.map(([u, v]) => [u, v]);
     if (!O.homography(px, O.CAL_TARGETS)) { toast('Those points don’t make a board — spread them out'); return; }
     const prev = settings.cal;
     settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() };
-    saveSettings(); vision.setCalibration(settings.cal); renderStageMsg();
-    toast('Calibration saved', () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
+    vision.setCalibration(settings.cal);
+    const ref = vision.captureRef(); if (ref) settings.cal.ref = ref;
+    saveSettings(); renderStageMsg();
+    toast(ref ? 'Calibration saved — auto-align is on' : 'Calibration saved (auto-align needs a clearer view)', () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
   };
   $('#camTest').onclick = () => cam.testing ? stopTest() : startTest();
   function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); $('#camTest').textContent = 'Stop test'; renderReadout(); }
@@ -724,7 +743,17 @@
   }
   $('#sens').oninput = e => { settings.thr = 60 - +e.target.value; vision.thr = settings.thr; saveSettings(); };
   $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
-  $('#rebase').onclick = () => { vision.rebase(); toast('Empty board re-taken'); };
+  $('#rebase').onclick = () => {
+    vision.rebase();
+    if (settings.cal && vision.running && vision.calOk()) { const ref = vision.captureRef(); if (ref) { settings.cal.ref = ref; vision.cal.ref = ref; saveSettings(); } }
+    toast('Empty board re-taken');
+  };
+  vision.on('realigned', r => {
+    settings.cal = r.cal; saveSettings();
+    toast(r.auto ? 'Camera moved — board found again' : `Camera moved — re-aligned (${nf1.format(r.shift)} px)`);
+    if (view === 'camera') { cam.pts = r.cal.pts.map(p => p.slice()); drawOverlay(); }
+    const mo = $('#miniOv'); if (mo && miniOn) drawOverlay(mo, false);
+  });
   $('#setVoice').onchange = e => { settings.voice = e.target.checked; saveSettings(); if (settings.voice) speak('Caller on'); };
   $('#setAwake').onchange = e => { settings.awake = e.target.checked; saveSettings(); };
 
