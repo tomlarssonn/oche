@@ -434,7 +434,7 @@ h2{font-size:26px}
 .cam-pill[data-s="watching"]::before,.cam-pill[data-s="ready"]::before{background:var(--sky)}
 .cam-pill[data-s="hit"]::before{background:var(--leaf)}
 .cam-pill[data-s="pull"]::before,.cam-pill[data-s="blocked"]::before,.cam-pill[data-s="orientation"]::before,.cam-pill[data-s="moved"]::before,.cam-pill[data-s="uncalibrated"]::before{background:var(--ember)}
-.cam-pill[data-s="denied"]::before,.cam-pill[data-s="unavailable"]::before,.cam-pill[data-s="unsupported"]::before{background:var(--coral)}
+.cam-pill[data-s="frozen"]::before,.cam-pill[data-s="denied"]::before,.cam-pill[data-s="unavailable"]::before,.cam-pill[data-s="unsupported"]::before{background:var(--coral)}
 .cam-pill[data-s="moving"]::before{background:var(--sky);animation:pulse 1s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.3}}
 
@@ -550,8 +550,8 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .loupe{position:absolute;width:120px;height:120px;border-radius:50%;border:2px solid var(--ember);pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.6);display:none;background:#000}
 .loupe.on{display:block}
 .mini-cam{width:100%;max-width:520px;margin:16px auto 0}
-#camHolder{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;overflow:hidden}
-#camHolder video{width:2px;height:2px}
+#camHolder{position:fixed;left:0;bottom:0;width:64px;height:36px;opacity:.01;pointer-events:none;overflow:hidden;z-index:-1}
+#camHolder video{width:64px;height:36px}
 .readout{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;min-height:24px}
 .steps{margin:0;padding:0 0 0 20px;color:var(--muted);font-size:14px;line-height:1.55}
 .steps li{margin:0 0 6px}

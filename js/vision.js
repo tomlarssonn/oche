@@ -266,6 +266,81 @@
     dec: (str) => { const s = atob(str), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; } };
 
 
+
+  /* ---------- Shake handling ----------
+     A tripod is never perfectly still. Every frame is lined up with a reference frame first (digital stabilisation),
+     and the comparison forgives a 1 px wobble: a pixel only counts as changed if it differs from every pixel
+     around the same spot in the reference. */
+  function diffTol(a, b, mask, thr, w, h, bin) {
+    let n = 0;
+    for (let y = 0; y < h; y++) {
+      const y0 = y > 0 ? y - 1 : y, y1 = y < h - 1 ? y + 1 : y;
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!mask[i]) { if (bin) bin[i] = 0; continue; }
+        const v = a[i]; let mn = 255, mx = 0;
+        const x0 = x > 0 ? x - 1 : x, x1 = x < w - 1 ? x + 1 : x;
+        for (let yy = y0; yy <= y1; yy++) { const r = yy * w; for (let xx = x0; xx <= x1; xx++) { const q = b[r + xx]; if (q < mn) mn = q; if (q > mx) mx = q; } }
+        const on = v > mx + thr || v < mn - thr ? 1 : 0;
+        if (bin) bin[i] = on; n += on;
+      }
+    }
+    return n;
+  }
+  // Pick up to n corner points (in a w x h grey image) for tracking, away from the edges by margin
+  function pickCorners(g, w, h, ok, n, margin, minD) {
+    const cand = [];
+    for (let y = margin; y < h - margin; y += 4) for (let x = margin; x < w - margin; x += 4) if (ok(x, y)) cand.push([corner(g, w, x, y, 3), x, y]);
+    cand.sort((p, q) => q[0] - p[0]);
+    const pts = [];
+    for (const [sc, x, y] of cand) { if (sc <= 0) break; if (pts.every(([px, py]) => Math.hypot(px - x, py - y) >= minD)) pts.push([x, y]); if (pts.length >= n) break; }
+    return pts;
+  }
+  const TP = 15;   // tracking patch size
+  function cutPatch(g, w, x, y) { const h = TP >> 1, o = new Uint8Array(TP * TP); for (let j = 0; j < TP; j++) for (let i = 0; i < TP; i++) o[j * TP + i] = g[(y - h + j) * w + x - h + i]; return o; }
+  // Where did patch t (taken at x0,y0) move to? Searches +-r around (x0+gx, y0+gy). Sub-pixel by parabola fit.
+  function trackPatch(g, w, h, t, x0, y0, gx, gy, r) {
+    const hh = TP >> 1, N = TP * TP;
+    let tm = 0; for (let i = 0; i < N; i++) tm += t[i]; tm /= N;
+    let tv = 0; for (let i = 0; i < N; i++) tv += (t[i] - tm) ** 2; if (tv < 50) return null;
+    const cx = Math.round(x0 + gx), cy = Math.round(y0 + gy), S = 2 * r + 1, sc = new Float32Array(S * S).fill(-2);
+    let best = -2, bi = -1;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const x = cx + dx, y = cy + dy; if (x - hh < 0 || y - hh < 0 || x + hh >= w || y + hh >= h) continue;
+      let sm = 0, sv = 0, cr = 0;
+      for (let j = 0; j < TP; j++) { const row = (y - hh + j) * w + x - hh; for (let i = 0; i < TP; i++) { const v = g[row + i]; sm += v; sv += v * v; cr += v * (t[j * TP + i] - tm); } }
+      const vi = sv - sm * sm / N; if (vi < 1) continue;
+      const ncc = cr / Math.sqrt(vi * tv), k = (dy + r) * S + dx + r; sc[k] = ncc;
+      if (ncc > best) { best = ncc; bi = k; }
+    }
+    if (bi < 0 || best < 0.7) return null;
+    const bx = bi % S, by = (bi - bx) / S;
+    const sub = (a, b, c) => { const d = a - 2 * b + c; return d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / d)) : 0; };
+    const fx = bx > 0 && bx < S - 1 && sc[bi - 1] > -2 && sc[bi + 1] > -2 ? sub(sc[bi - 1], best, sc[bi + 1]) : 0;
+    const fy = by > 0 && by < S - 1 && sc[bi - S] > -2 && sc[bi + S] > -2 ? sub(sc[bi - S], best, sc[bi + S]) : 0;
+    return { dx: cx + bx - r + fx - x0, dy: cy + by - r + fy - y0, ncc: best };
+  }
+  // out(x, y) = src(T(x + ox, y + oy)), bilinear, T affine [a b c d e f]
+  function warpInto(src, sw, sh, ox, oy, T, w, h, out) {
+    for (let y = 0; y < h; y++) {
+      let u = T[0] * ox + T[1] * (y + oy) + T[2], v = T[3] * ox + T[4] * (y + oy) + T[5];
+      for (let x = 0; x < w; x++, u += T[0], v += T[3]) {
+        const ix = Math.min(sw - 2, Math.max(0, Math.floor(u))), iy = Math.min(sh - 2, Math.max(0, Math.floor(v))), fx = u - ix, fy = v - iy, i = iy * sw + ix;
+        out[y * w + x] = (src[i] * (1 - fx) + src[i + 1] * fx) * (1 - fy) + (src[i + sw] * (1 - fx) + src[i + sw + 1] * fx) * fy;
+      }
+    }
+    return out;
+  }
+  // out(x, y) = src(x + ox + dx, y + oy + dy), bilinear; src is a padded image of width sw
+  function shiftInto(src, sw, sh, ox, oy, dx, dy, w, h, out) {
+    const fx0 = ox + dx, fy0 = oy + dy, ix = Math.floor(fx0), iy = Math.floor(fy0), fx = fx0 - ix, fy = fy0 - iy;
+    const a = (1 - fx) * (1 - fy), b = fx * (1 - fy), c = (1 - fx) * fy, d = fx * fy;
+    for (let y = 0; y < h; y++) { const sy = Math.min(sh - 2, Math.max(0, y + iy)), r0 = sy * sw, r1 = r0 + sw;
+      for (let x = 0; x < w; x++) { const sx = Math.min(sw - 2, Math.max(0, x + ix));
+        out[y * w + x] = a * src[r0 + sx] + b * src[r0 + sx + 1] + c * src[r1 + sx] + d * src[r1 + sx + 1]; } }
+    return out;
+  }
+
   /* ---------- Automatic first calibration ----------
      Finds the board from its coloured double and treble rings (red/orange on the dark segments, green on the light ones),
      fits an ellipse, works out which way is 20 (the red/orange segment nearest the top), then refines a full
@@ -413,8 +488,14 @@
       this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
       this.mode = 'idle';          // idle | watch | removal
       this.listeners = {};
-      this.thr = 26; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 3;
+      this.thr = 14; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 3;
       this.cal = null; this.running = false; this.status = 'off'; this.last = null;
+    }
+    emitDiag(extra) {
+      if (!this.listeners.diag) return;
+      const now = performance.now(); this.fpsT = this.fpsT || []; this.fpsT.push(now); while (this.fpsT.length > 10) this.fpsT.shift();
+      const fps = this.fpsT.length > 1 ? (this.fpsT.length - 1) * 1000 / (now - this.fpsT[0]) : 0;
+      this.emit('diag', Object.assign({ fps, shake: this.shake, noise: this.noise, thr: this.thrEff, motion: this.diagMotion, change: this.diagChange, area: this.geo ? this.geo.mask.count : 0, status: this.status }, extra || {}));
     }
     on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
     emit(ev, data) { (this.listeners[ev] || []).forEach(fn => fn(data)); }
@@ -468,10 +549,10 @@
       const [ax, ay] = O.apply(Hbi, 0, 0), [bx, by] = O.apply(Hbi, 0, 25), [cx, cy] = O.apply(Hbi, 25, 0);
       const mergePx = Math.max(Math.hypot(bx - ax, by - ay), Math.hypot(cx - ax, cy - ay));
       this.geo = { Hib, Hbi, roi, mask, f, mergePx };
-      this.prev = this.ref = this.empty = this.cur = null; this.stable = 0;
+      this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
-    rebase() { this.stable = 0; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
-    setMode(m) { if (m === 'watch' && this.mode !== 'watch') this.alignCheck = true; this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
+    rebase() { this.stable = 0; this.turnPx = null; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
+    setMode(m) { if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
 
     grabFull() {
       this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
@@ -515,27 +596,96 @@
       return res;
     }
 
+    // Grey ROI plus a margin, so the frame can be shifted back into place
     grab() {
-      const g = this.geo, r = g.roi;
+      const g = this.geo, r = g.roi, P = 14;
+      const x0 = Math.max(0, r.x - P), y0 = Math.max(0, r.y - P), x1 = Math.min(this.W, r.x + r.w + P), y1 = Math.min(this.H, r.y + r.h + P);
       this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
-      const img = this.ctx.getImageData(r.x, r.y, r.w, r.h);
-      return grey(img.data, r.w, r.h);
+      const img = this.ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
+      return { g: grey(img.data, x1 - x0, y1 - y0), w: x1 - x0, h: y1 - y0, ox: r.x - x0, oy: r.y - y0 };
+    }
+    // One dart can show up as separate pieces (flight, barrel) when the shaft is hard to see.
+    // Pieces lined up along the direction a dart sticks out of the board, within a dart's length, are one dart.
+    joinAlongDart(list) {
+      const g = this.geo, w = g.roi.w;
+      const info = list.map(px => { let x = 0, y = 0; for (const p of px) { x += p % w; y += (p - p % w) / w; } return { px, x: x / px.length + g.roi.x, y: y / px.length + g.roi.y }; });
+      let merged = true;
+      while (merged && info.length > 1) {
+        merged = false;
+        for (let i = 0; i < info.length && !merged; i++) for (let j = i + 1; j < info.length && !merged; j++) {
+          const a = info[i], b = info[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy); if (d < 1) continue;
+          const [bx, by] = O.apply(g.Hib, (a.x + b.x) / 2, (a.y + b.y) / 2);
+          const nd = normalDir(g.Hbi, bx, by, g.f, this.W / 2, this.H / 2); if (!nd) continue;
+          const along = Math.abs(dx * nd.x + dy * nd.y) / d, dartLen = nd.len * 130 / 40;   // nd.len = pixels per 40 mm out of the board
+          if (along > 0.8 && d < dartLen) {
+            const px = a.px.concat(b.px), n = px.length;
+            info.splice(j, 1); info[i] = { px, x: (a.x * a.px.length + b.x * b.px.length) / n, y: (a.y * a.px.length + b.y * b.px.length) / n }; merged = true;
+          }
+        }
+      }
+      return info.map(o => o.px).sort((p, q) => q.length - p.length);
+    }
+    // Shake estimate for this frame (padded frame coordinates), then the frame shifted into the reference position
+    stabilise(Fp) {
+      const g = this.geo, r = g.roi;
+      if (!this.anchor) {
+        const pts = pickCorners(Fp.g, Fp.w, Fp.h, (x, y) => { const i = (y - Fp.oy) * r.w + (x - Fp.ox); return x - Fp.ox >= 0 && y - Fp.oy >= 0 && x - Fp.ox < r.w && y - Fp.oy < r.h && g.mask[i]; }, 16, 24, Math.max(18, Math.min(r.w, r.h) / 9));
+        this.anchor = pts.map(([x, y]) => ({ x, y, t: cutPatch(Fp.g, Fp.w, x, y) }));
+        this.shake = { dx: 0, dy: 0, n: this.anchor.length, ok: this.anchor.length >= 4 };
+      } else if (this.anchor.length >= 4) {
+        const T0 = this.shake.T || [1, 0, 0, 0, 1, 0], pairs = [];
+        for (const a of this.anchor) {
+          const [gx, gy] = affApply(T0, a.x, a.y);
+          const m = trackPatch(Fp.g, Fp.w, Fp.h, a.t, a.x, a.y, gx - a.x, gy - a.y, 4);
+          if (m) pairs.push([[a.x, a.y], [a.x + m.dx, a.y + m.dy]]);
+        }
+        if (pairs.length >= Math.max(4, this.anchor.length * 0.4)) {
+          const med = (k) => pairs.map(p => p[1][k] - p[0][k]).sort((p, q) => p - q)[pairs.length >> 1];
+          const mdx = med(0), mdy = med(1);
+          let use = pairs.filter(p => Math.hypot(p[1][0] - p[0][0] - mdx, p[1][1] - p[0][1] - mdy) < 2);
+          let T = use.length >= 6 ? fitAffine(use) : null;
+          if (T) {   // drop the worst matches once and refit
+            use = use.filter(p => { const [u, v] = affApply(T, p[0][0], p[0][1]); return Math.hypot(u - p[1][0], v - p[1][1]) < 0.8; });
+            if (use.length >= 6) T = fitAffine(use) || T;
+          }
+          if (!T || Math.abs(Math.hypot(T[0], T[3]) - 1) > 0.03) T = [1, 0, mdx, 0, 1, mdy];
+          const cx = Fp.ox + r.w / 2, cy = Fp.oy + r.h / 2, [ux, uy] = affApply(T, cx, cy);
+          this.shake = { T, dx: ux - cx, dy: uy - cy, n: pairs.length, ok: true };
+        } else this.shake = Object.assign({}, this.shake, { n: pairs.length, ok: false });
+      }
+      const out = this.stabBuf && this.stabBuf.length === r.w * r.h ? this.stabBuf : (this.stabBuf = new Uint8Array(r.w * r.h));
+      if (this.shake.T) return warpInto(Fp.g, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.T, r.w, r.h, out).slice();
+      return shiftInto(Fp.g, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.dx, this.shake.dy, r.w, r.h, out).slice();
     }
 
     tick() {
       if (!this.running || !this.video.videoWidth) return;
       if (this.W !== Math.round(this.video.videoWidth * Math.min(1, 1280 / Math.max(this.video.videoWidth, this.video.videoHeight)))) this.resize();
       if (!this.calOk() || !this.geo) { this.setStatus(this.cal ? 'orientation' : 'uncalibrated'); return; }
-      const g = this.geo, F = this.grab(), area = g.mask.count;
+      const g = this.geo, Fp = this.grab(), area = g.mask.count, W = g.roi.w, H = g.roi.h;
+      // frozen picture? (iOS can stop updating a hidden video)
+      const probe = Fp.g[(Fp.h >> 1) * Fp.w + (Fp.w >> 1)] + Fp.g[(Fp.h >> 2) * Fp.w + (Fp.w >> 2)] * 3 + Fp.g[((Fp.h * 3) >> 2) * Fp.w + ((Fp.w * 3) >> 2)] * 7;
+      let rawSum = 0; for (let i = 0; i < Fp.g.length; i += 97) rawSum += Fp.g[i];
+      this.frozenTicks = rawSum + probe === this.lastRaw ? (this.frozenTicks || 0) + 1 : 0; this.lastRaw = rawSum + probe;
+      if (this.frozenTicks > 30) { this.setStatus('frozen'); this.emitDiag({ frozen: true }); return; }
+      const F = this.stabilise(Fp);
+      // big drift: move the calibration itself
+      if (Math.hypot(this.shake.dx, this.shake.dy) > 8 && this.cal && this.cal.ref) { const r = this.tryAlign(true); if (r && r.moved) return; }
       const minPx = Math.max(12, area * this.minFrac), maxPx = area * this.maxFrac;
       this.cur = F;
       if (!this.ref) { this.ref = F.slice(); if (!this.empty || this.empty.length !== F.length) this.empty = F.slice(); this.prev = F; return; }
-      const motion = diff(F, this.prev, g.mask, this.thr); this.prev = F;
-      if (motion > minPx * 0.6) { this.stable = 0; this.bigSince = 0; if (this.mode !== 'idle') this.setStatus('moving'); return; }
-      if (++this.stable < this.stableNeeded) return;
+      // sensor noise (rises in low light) sets the floor for what counts as a change
+      let nd = 0, nc = 0; for (let i = 0; i < F.length; i += 53) if (g.mask[i]) { nd += Math.abs(F[i] - this.prev[i]); nc++; }
+      const nz = nc ? nd / nc : 0; this.noise = this.noise == null ? nz : this.noise * 0.9 + Math.min(nz, this.noise * 3 + 2) * 0.1;
+      const thr = this.thrEff = Math.max(this.thr, Math.round(this.noise * 3 + 6));
+      const motion = diffTol(F, this.prev, g.mask, thr, W, H); this.prev = F;
+      this.diagMotion = motion;
+      if (motion > minPx * 0.6) { this.stable = 0; this.bigSince = 0; if (this.mode !== 'idle') this.setStatus('moving'); this.emitDiag({ minPx }); return; }
+      if (++this.stable < this.stableNeeded) { this.emitDiag({ minPx }); return; }
       // A check when a game or turn starts, and whenever the whole view looks different while still
       if (this.alignCheck) { this.alignCheck = false; const r = this.tryAlign(true); if (r && r.moved) return; }
-      const nAll = diff(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, this.thr);
+      const nAll = diffTol(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, thr, W, H);
+      this.diagChange = nAll; this.emitDiag({ minPx });
       if (nAll > maxPx) {
         this.bigSince = this.bigSince || Date.now();
         if (Date.now() - this.bigSince > 1200) {
@@ -561,28 +711,35 @@
       this.bigSince = 0;
 
       if (this.mode === 'removal') {
-        const nE = diff(F, this.empty, g.mask, this.thr);
+        const nE = diffTol(F, this.empty, g.mask, thr, W, H);
         if (nE < minPx) {
           blend(this.empty, F); this.ref = F.slice();
-          this.mode = 'watch'; this.setStatus('watching'); this.emit('cleared');
+          this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared');
         } else this.setStatus('pull');
         return;
       }
       if (this.mode !== 'watch') {
-        const nE = diff(F, this.empty, g.mask, this.thr);
+        const nE = diffTol(F, this.empty, g.mask, thr, W, H);
         if (nE < minPx) blend(this.empty, F);
         this.setStatus('ready'); return;
       }
       const bin = new Uint8Array(F.length);
-      const n = diff(F, this.ref, g.mask, this.thr, bin);
+      const n = diffTol(F, this.ref, g.mask, thr, W, H, bin);
+      if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
       if (n < minPx) { blend(this.ref, F); this.setStatus('watching'); return; }
       if (n > maxPx) { this.setStatus('blocked'); return; }
-      const found = blobs(bin, g.roi.w, g.roi.h, minPx, g.mergePx);
+      const found = this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx)).filter(px => px.length >= minPx);
       if (!found.length) { this.setStatus('watching'); return; }
       // Changes scattered over the whole board are a nudged camera, not darts
       if (found.length > 3) { const r = this.tryAlign(true); if (r && r.moved) return; }
       const darts = [];
-      for (const px of found.slice(0, 3)) {
+      // pieces that mostly cover a dart already found this turn are that dart again, not a new one
+      this.turnPx = this.turnPx || new Uint8Array(F.length);
+      if (this.turnPx.length !== F.length) this.turnPx = new Uint8Array(F.length);
+      const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
+      for (const px of found) for (const p of px) this.turnPx[p] = 1;
+      if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
+      for (const px of fresh.slice(0, 3)) {
         const c = px.reduce((a, p) => { a.x += p % g.roi.w; a.y += Math.floor(p / g.roi.w); return a; }, { x: 0, y: 0 });
         const cx = c.x / px.length + g.roi.x, cy = c.y / px.length + g.roi.y;
         const [bx, by] = O.apply(g.Hib, cx, cy);
@@ -600,6 +757,6 @@
   }
   function blend(dst, src) { for (let i = 0; i < dst.length; i++) dst[i] = (dst[i] * 7 + src[i]) >> 3; }
 
-  const api = { normalDir, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, Vision };
+  const api = { normalDir, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, pickCorners, trackPatch, shiftInto, Vision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheVision = api;
 })(typeof window !== 'undefined' ? window : this);

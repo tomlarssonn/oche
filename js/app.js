@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.3.0';
+  const VERSION = '0.4.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,9 +26,10 @@
     set(k, v) { try { localStorage.setItem('oche.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this phone (storage full?)'); return false; } },
     del(k) { try { localStorage.removeItem('oche.' + k); } catch (e) { } }
   };
-  let settings = Object.assign({ cal: null, thr: 26, minSize: 12, voice: true, awake: true, game: 'x501',
+  let settings = Object.assign({ cal: null, thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
     opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true },
     bull: true, useCam: false }, store.get('settings', {}));
+  if (settings.thr === 26) settings.thr = 14;   // old default, before stabilisation
   let roster = store.get('roster', []);
   let history = store.get('history', []);
   const saveSettings = () => store.set('settings', settings);
@@ -161,7 +162,7 @@
   $('#camHolder').appendChild(vision.video);
   const pill = $('#camPill');
   const PILL = { off: 'Camera off', ready: 'Camera ready', watching: 'Watching', moving: 'Movement', pull: 'Pull darts', blocked: 'View blocked',
-    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', moved: 'Camera moved', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
+    uncalibrated: 'Not calibrated', orientation: 'Rotate phone', moved: 'Camera moved', frozen: 'Picture frozen', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
   function setPill(s) { pill.dataset.s = s; pill.textContent = PILL[s] || s; }
   vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); if (play.phase === 'match') renderMatchState(); });
   pill.addEventListener('click', () => {
@@ -565,7 +566,7 @@
     el.className = 'state go';
     if (!play.useCam) { el.textContent = `${nm} to throw — tap where each dart lands`; return; }
     const st = vision.status;
-    el.textContent = st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
+    el.textContent = st === 'frozen' ? 'The camera picture stopped updating — close and reopen the app' : st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
       : `${nm} to throw · dart ${Math.min(3, S.turn.length + 1)}`;
   }
 
@@ -734,11 +735,21 @@
   $('#camTest').onclick = () => cam.testing ? stopTest() : startTest();
   function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); $('#camTest').textContent = 'Stop test'; renderReadout(); }
   function stopTest() { cam.testing = false; cam.tips = []; vision.setMode('idle'); $('#camTest').textContent = 'Test detection'; renderReadout(); drawOverlay(); }
+  let diagT = 0;
+  vision.on('diag', d => {
+    if (view !== 'camera' || !cam.testing) return;
+    const now = Date.now(); if (now - diagT < 300) return; diagT = now;
+    const el = $('#diag'); if (!el) return;
+    if (d.frozen) { el.textContent = 'Picture is not updating — close and reopen the app'; return; }
+    const pct = (n) => d.area ? nf1.format(n / d.area * 100) + '%' : '—';
+    const sh = d.shake ? nf1.format(Math.hypot(d.shake.dx, d.shake.dy)) : '—';
+    el.textContent = `${nf0.format(d.fps)} fps · shake ${sh} px${d.shake && !d.shake.ok ? ' (lost)' : ''} · noise ${d.noise != null ? nf1.format(d.noise) : '—'} · threshold ${d.thr || '—'} · moving ${pct(d.motion || 0)} · changed ${pct(d.change || 0)} · dart needs ${pct(d.minPx || 0)}`;
+  });
   function renderReadout() {
     const r = $('#readout');
     if (!cam.testing) { r.innerHTML = ''; return; }
-    r.innerHTML = cam.tips.length ? cam.tips.map(t => `<span class="pill success boxed">${O.label(t)}</span>`).join('') + `<span class="faint boxed" style="font-size:12px;height:24px">Pull the darts to clear</span>`
-      : `<span class="pill ok boxed">Watching</span><span class="faint boxed" style="font-size:12px;height:24px">Throw a dart</span>`;
+    r.innerHTML = `<div id="diag" class="faint" style="width:100%;font-size:12px;line-height:1.5;margin-bottom:4px">Starting…</div>` + (cam.tips.length ? cam.tips.map(t => `<span class="pill success boxed">${O.label(t)}</span>`).join('') + `<span class="faint boxed" style="font-size:12px;height:24px">Pull the darts to clear</span>`
+      : `<span class="pill ok boxed">Watching</span><span class="faint boxed" style="font-size:12px;height:24px">Throw a dart</span>`);
     if (cam.tips.length) vision.setMode('removal');
   }
   $('#sens').oninput = e => { settings.thr = 60 - +e.target.value; vision.thr = settings.thr; saveSettings(); };
