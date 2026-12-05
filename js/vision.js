@@ -444,14 +444,15 @@
      Finds the board from its coloured double and treble rings (red/orange on the dark segments, green on the light ones),
      fits an ellipse, works out which way is 20 (the red/orange segment nearest the top), then refines a full
      perspective fit from the ring edges along 60 rays. Returns { pts:[[u,v] x4 normalised], quality, rays } or { error }. */
-  function ringClass(r, g, b) {
+  function ringClass(r, g, b, oSat) {
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
     if (mx < 45 || d < 25) return 0;
     const sat = d / mx;
     let h;
     if (mx === r) h = 60 * (((g - b) / d) % 6); else if (mx === g) h = 60 * ((b - r) / d + 2); else h = 60 * ((r - g) / d + 4);
     if (h < 0) h += 360;
-    if ((h < 50 || h > 330) && sat > 0.55) return 1;          // red / orange ring
+    if ((h < 22 || h > 330) && sat > 0.55) return 1;          // red ring
+    if (h >= 22 && h < 50 && sat > (oSat || 0.55)) return 1;  // orange ring (light segments share its hue but are paler: see orangeSat)
     if (h > 75 && h < 175 && sat > 0.3) return 2;            // green ring
     return 0;
   }
@@ -494,7 +495,8 @@
     opt = opt || {};
     const at = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return null; return (y * W + x) * 4; };
     const lum = (u, v) => { const i = at(u, v); return i == null ? null : (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8; };
-    const cls = (u, v) => { const i = at(u, v); return i == null ? -1 : ringClass(rgba[i], rgba[i + 1], rgba[i + 2]); };
+    const oS = opt.oSat || orangeSat(rgba, W, H);
+    const cls = (u, v) => { const i = at(u, v); return i == null ? -1 : ringClass(rgba[i], rgba[i + 1], rgba[i + 2], oS); };
     let H0 = Hbi, info = null;
     for (let it = 0; it < 5; it++) {
       const S = [], D = [], wt = [];
@@ -573,8 +575,26 @@
     if (moved > size * 0.04) return null;      // far from where the points were put: don't override the user
     return { pts: out.map(([u, v]) => [u / W, v / H]), moved, err: r.err, edges: r.edges };
   }
+  // Orange rings and light (tan) segments share a hue; under warm light or HDR the segments get quite saturated.
+  // Split the orange-hued pixels by saturation (Otsu) into pale segments and the strong ring colour.
+  function orangeSat(rgba, W, H) {
+    const hist = new Array(50).fill(0); let n = 0;
+    const step = Math.max(1, Math.round(Math.max(W, H) / 500));
+    for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) {
+      const i = (y * W + x) * 4, r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+      if (mx < 60 || d < 25 || mx !== r) continue;
+      const h = 60 * (((g - b) / d) % 6); if (h < 22 || h >= 50) continue;
+      const sat = d / mx; if (sat < 0.3) continue; hist[Math.min(49, Math.floor(sat * 50))]++; n++; }
+    if (n < 200) return 0.55;
+    let best = 0, thr = 0.55, sAll = 0; for (let k = 0; k < 50; k++) sAll += k * hist[k];
+    let w0 = 0, s0 = 0;
+    for (let k = 0; k < 49; k++) { w0 += hist[k]; s0 += k * hist[k]; const w1 = n - w0; if (!w0 || !w1) continue;
+      const m0 = s0 / w0, m1 = (sAll - s0) / w1, v = w0 * w1 * (m0 - m1) ** 2; if (v > best) { best = v; thr = (k + 1) / 50; } }
+    return Math.min(0.9, Math.max(0.55, thr));
+  }
   function autoCalibrate(rgba, W, H) {
-    const cls = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return -1; const i = (y * W + x) * 4; return ringClass(rgba[i], rgba[i + 1], rgba[i + 2]); };
+    const oS = orangeSat(rgba, W, H);
+    const cls = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return -1; const i = (y * W + x) * 4; return ringClass(rgba[i], rgba[i + 1], rgba[i + 2], oS); };
     // 1. green ring pixels on a coarse grid
     const step = Math.max(1, Math.round(Math.max(W, H) / 700)), G = [];
     for (let y = 0; y < H; y += step) for (let x = 0; x < W; x += step) if (cls(x, y) === 2) G.push([x, y]);
@@ -605,7 +625,7 @@
     let best = [];
     for (let ad = 0; ad < 360; ad += 1) {
       const f = affine(ad * Math.PI / 180); let sc = 0;
-      for (let t = 0; t < 360; t += 2) for (const r of [103, 166]) { const [u, v] = f(r * Math.cos(t * Math.PI / 180), r * Math.sin(t * Math.PI / 180)); const c = cls(u, v); if (c > 0) sc += c === want(t) ? 1 : -1; }
+      for (let t = 0; t < 360; t += 2) for (const r of [164, 167]) { const [u, v] = f(r * Math.cos(t * Math.PI / 180), r * Math.sin(t * Math.PI / 180)); const c = cls(u, v); if (c > 0) sc += c === want(t) ? 1 : -1; }
       best.push([sc, ad]);
     }
     best.sort((a, b) => b[0] - a[0]);
@@ -959,6 +979,7 @@
         const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         const [x, y] = O.apply(g.Hib, ix, iy);
+        if (Math.hypot(x, y) > 235) continue;   // well off the board (a shadow or an arm on the wall, not a dart)
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
         darts.push(d);
         try { this.snapshot(px, tip, fin, d); } catch (e) { /* snapshots are only for checking */ }
@@ -1088,7 +1109,9 @@
       const T = [C[0] + lam * D1[0] - P * u[0], C[1] + lam * D1[1] - P * u[1], C[2] + lam * D1[2] - P * u[2]];
       const t = cam.project(T[0], T[1], 0); return { u: t[0], v: t[1], len: Math.hypot(t[0] - B[0], t[1] - B[1]) };
     };
-    const Ps = (this.pointSamples || []).slice().sort((a, b) => a - b), P = Ps.length >= 3 ? Ps[Ps.length >> 1] : 25;
+    // What shows of the point above the board: most of it is in the board, and how much varies with each throw.
+    // A short fixed value (tested on real throws); learning it proved unreliable with dark barrels on black segments.
+    const P = TR.pdef || 8;
     const e = at(P); if (!e || e.len < 3) return null;
     // the wide part must really be a barrel (~7 mm across at that distance), not just the base of the point
     // (happens when most of the barrel sticks out past the board edge, outside the watched area)
@@ -1123,16 +1146,18 @@
     const endDark = ec && eb / ec < light * 0.45;
     const strong = endDark && con > Math.max(40, thr * 3);
     // learn the point length from throws where the line ends on a light segment (the point shows clearly there)
-    if (out.how === 'traced' && !dark && seen > 0.3 * e.len && seen < 1.6 * e.len) {
+    if (out.how === 'traced' && !dark && seen > 0.2 * e.len && seen < 3 * e.len) {
         let a = 2, b = 50; for (let k = 0; k < 16; k++) { const m = (a + b) / 2, r = at(m); if (!r || r.len > seen) b = m; else a = m; }
         const Pm = Math.round((a + b) / 2);
-        if (Pm >= 4 && Pm < 45 && !TR.noLearn) { this.pointSamples = (this.pointSamples || []).concat([Pm]).slice(-30); res.pointMm = Pm; this.emit('point', this.pointSamples); }
+        if (Pm >= 3 && Pm < 40 && TR.learnP) { this.pointSamples = (this.pointSamples || []).concat([Pm]).slice(-30); res.pointMm = Pm; this.emit('point', this.pointSamples); }
     }
     if (TR.forcePoint) return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
     if (strong) return res;
     if (TR.oldRule) return (seen >= e.len || (!dark && seen >= 0.9 * e.len)) ? res : Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
     // Look for a faint point beyond where the line stopped: average the change along the dart's line over a few pixels
     // and compare it with the board just beside the line. A real point leaves a weak but steady trail; plain board doesn't.
+    // On a light segment the steel point shows clearly: where the line stops is the tip. Anything not seen is in the board.
+    if (!dark && !TR.lightExtend) return res;
     let ext = 0;
     if (F && !TR.noFaint) {
       const Y = (x, y) => F[y * w + x], ev = (cx0, cy0) => {
@@ -1148,9 +1173,10 @@
       for (let t = 1; t <= maxExt; t += 2) {
         const line = along(t, 0); if (line == null) break;
         let ctrl = 0; for (const o of [-6, -9, 6, 9]) { const c = along(t, o); if (c != null) ctrl = Math.max(ctrl, c); }
-        if (line > 3 && line > ctrl * 1.6 + 2) { ext = t + 3; miss = 0; } else if (++miss > 1) break;   // one miss allowed: crossing a wire
+        if (line > 3 && line > ctrl * 1.6 + 2) { ext = t + (TR.extAdd == null ? 2 : TR.extAdd); miss = 0; } else if (++miss > 1) break;   // one miss allowed: crossing a wire
       }
     }
+    if (ext < 3) ext = 0;
     res.faint = ext;
     const total = seen + ext;
     if (seen >= e.len) return ext > 0 ? Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' }) : res;
@@ -1231,6 +1257,6 @@
   };
   function blend(dst, src) { for (let i = 0; i < dst.length; i++) dst[i] = (dst[i] * 7 + src[i]) >> 3; }
 
-  const api = { refineCal, fineTunePts, normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
+  const api = { orangeSat, refineCal, fineTunePts, normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheVision = api;
 })(typeof window !== 'undefined' ? window : this);

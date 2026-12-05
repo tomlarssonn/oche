@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.2';
+  const VERSION = '0.10.3';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -930,8 +930,7 @@
     const el = $('#dartLenVal'), help = $('#dartLenHelp'), btn = $('#dartLenReset'); if (!el) return;
     if (vision.remote) { el.textContent = ''; btn.hidden = true; help.textContent = 'Learned on the camera device from your throws.'; return; }
     const L = (settings.lenSamples || []).slice().sort((a, b) => a - b), n = L.length;
-    const P = (settings.pointSamples || []).slice().sort((a, b) => a - b), m = P.length;
-    el.textContent = (n >= 5 ? `· ${L[n >> 1]} mm` : `· learning (${n} of 5 darts)`) + (m >= 3 ? ` · point ${P[m >> 1]} mm` : '');
+    el.textContent = n >= 5 ? `· ${L[n >> 1]} mm` : `· learning (${n} of 5 darts)`;
   }
   vision.on('point', samples => { settings.pointSamples = samples.slice(); saveSettings(); if (view === 'camera') renderDartLen(); });
   vision.on('len', samples => { settings.lenSamples = samples.slice(); saveSettings(); if (view === 'camera') renderDartLen(); });
