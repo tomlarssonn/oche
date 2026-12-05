@@ -402,10 +402,16 @@ input,textarea{caret-color:var(--sky)} :root[data-mode="light"] input{caret-colo
 html,body{overscroll-behavior:none}
 html{touch-action:manipulation}   /* no double-tap zoom when tapping the board quickly */
 .opt[hidden]+.opt{border-top:0}
-body{-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;font-variant-numeric:tabular-nums}
+body{-webkit-tap-highlight-color:transparent;font-variant-numeric:tabular-nums}
+/* no text selection on things you tap (not on the page as a whole: iOS then blocks typing in fields) */
+.btn,.chip,.tile,.board,.tabbar,.slot,.pc,.seg,.cam-pill,.mark,.order li,.hrow,.dd-btn,.dd-list,.sub,.opt>div:first-child{-webkit-user-select:none;user-select:none}
 /* Text fields must stay selectable: .input input uses all:unset, which would inherit user-select:none from body,
    and iOS Safari then refuses to focus the field at all. */
 input,textarea,.input input{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default;cursor:text}
+/* plain, native-behaving text fields that fill their whole box (so a tap anywhere on the box lands on the field) */
+.input input{all:revert;-webkit-appearance:none;appearance:none;flex:1;min-width:0;align-self:stretch;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;border-radius:0;
+  font:inherit;font-size:16px;line-height:normal;color:var(--text);caret-color:var(--sky)}
+.input input::placeholder{color:var(--faint);opacity:1}
 table{min-width:0}
 header .bar{padding:0 max(16px,env(safe-area-inset-left)) 0 max(16px,env(safe-area-inset-right));height:56px;gap:12px}
 .mark{font-size:16px}
@@ -773,6 +779,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
       </div>
       <div id="startErr" class="notice warn" hidden><svg class="i"><use href="#i-triangle-warning"/></svg><span></span></div>
       <button class="btn primary big" id="startBtn" type="button">Start game</button>
+      <p class="faint" id="setupVer" style="font-size:12px;text-align:center;margin:0"></p>
     </div>
 
     <!-- PLAY: bull-off -->
