@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.9.4';
+  const VERSION = '0.9.5';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -342,6 +342,13 @@
     $('#pcount').textContent = picked.length ? `${picked.length} playing` : '';
   }
   $('#editRoster').addEventListener('click', () => { rosterEdit = !rosterEdit; renderPlayers(); });
+  // Safety net: if a tap on the name box does not bring up the keyboard, ask in a pop-up instead
+  $('#addForm .input').addEventListener('click', () => {
+    setTimeout(() => {
+      if (document.activeElement === $('#newName')) return;
+      const n = window.prompt('Player name'); if (n && n.trim()) { $('#newName').value = n; $('#addForm').requestSubmit ? $('#addForm').requestSubmit() : $('#addForm').dispatchEvent(new Event('submit', { cancelable: true })); }
+    }, 400);
+  });
   $('#addForm').addEventListener('submit', e => {
     e.preventDefault();
     const inp = $('#newName'), name = inp.value.trim().replace(/\s+/g, ' ');
@@ -1136,6 +1143,28 @@
     };
     draw(); const ro = new ResizeObserver(draw); ro.observe(host);
   }
+
+  /* ---------- updates: a Home Screen app keeps its own copy, so check GitHub for a newer one ---------- */
+  async function hardUpdate() {
+    try { if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch (e) { }
+    try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch (e) { }
+    location.replace(location.pathname + '?v=' + Date.now());
+  }
+  async function checkUpdate(manual) {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) throw new Error();
+      const v = (await r.json()).version;
+      if (v && v !== VERSION) {
+        const n = $('#updateNote'); n.hidden = false; n.querySelector('span').textContent = `Oche ${v} is available (this is ${VERSION}).`;
+        if (manual) hardUpdate();
+      } else if (manual) toast(`Oche ${VERSION} is the newest version`);
+    } catch (e) { if (manual) toast('Could not check for updates — are you online?'); }
+  }
+  $('#updateBtn').onclick = hardUpdate;
+  $('#checkUpd').onclick = () => checkUpdate(true);
+  if (location.search.includes('v=')) window.history.replaceState(null, '', location.pathname);
+  setTimeout(() => checkUpdate(false), 1500);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(false); });
 
   /* ---------- start ---------- */
   if (ROLE === 'camera') {

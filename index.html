@@ -750,6 +750,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
   <section class="view" id="v-play">
     <div id="setup" class="stackv">
       <div class="title"><h2>New game<em>Pick a game and who's playing</em></h2></div>
+      <div class="notice ok" id="updateNote" hidden style="margin:0"><svg class="i"><use href="#i-download"/></svg><div style="flex:1;min-width:0"><b>Update ready</b><span></span></div><button class="btn primary sm" type="button" id="updateBtn">Update now</button></div>
       <div id="resumeBox" hidden></div>
       <div class="card overflow"><div class="body">
         <div class="tiles" id="gameTiles"></div>
@@ -896,7 +897,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
           <div class="opt"><div>Delete all data<small>Players, history and calibration</small></div><button class="btn danger sm" id="wipeBtn" type="button">Delete</button></div>
         </div></div>
       </div>
-      <p class="faint" style="font-size:12px;text-align:center;margin:0" id="ver"></p>
+      <div class="row" style="justify-content:center;gap:12px"><p class="faint" style="font-size:12px;text-align:center;margin:0" id="ver"></p><button class="btn ghost sm" type="button" id="checkUpd">Check for updates</button></div>
     </div>
   </section>
 </main>
