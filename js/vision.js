@@ -28,6 +28,46 @@
     return L > 1e-6 ? { x: dx / L, y: dy / L, len: L } : null;
   }
 
+  /* Camera model from the board homography (board mm -> image px).
+     Focal length from the two constraints a real rotation must meet (columns orthogonal, equal length),
+     falling back to a typical phone value. Board coordinates: x right, y up, z out of the board towards the camera. */
+  function camModel(Hbi, W, H) {
+    const cx = W / 2, cy = H / 2, k = (r, c) => Hbi[r * 3 + c];
+    const col = (c) => [k(0, c) - cx * k(2, c), k(1, c) - cy * k(2, c), k(2, c)];
+    const a = col(0), b = col(1);
+    const fs = [];
+    const f1 = -(a[0] * b[0] + a[1] * b[1]) / (a[2] * b[2]); if (f1 > 0) fs.push(Math.sqrt(f1));
+    const den = b[2] * b[2] - a[2] * a[2]; if (Math.abs(den) > 1e-12) { const f2 = (a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1]) / den; if (f2 > 0) fs.push(Math.sqrt(f2)); }
+    const guess = 0.8 * Math.max(W, H);
+    let f = fs.length ? fs.reduce((p, q) => p + q, 0) / fs.length : guess;
+    if (!(f > guess * 0.45 && f < guess * 2.2)) f = guess;
+    const m = [0, 1, 2].map(c => [(k(0, c) - cx * k(2, c)) / f, (k(1, c) - cy * k(2, c)) / f, k(2, c)]);
+    const n1 = Math.hypot(...m[0]), n2 = Math.hypot(...m[1]), lam = 2 / (n1 + n2);
+    let r1 = m[0].map(v => v / n1), r2 = m[1].map(v => v / n2), t = m[2].map(v => v * lam);
+    if (t[2] < 0) { r1 = r1.map(v => -v); r2 = r2.map(v => -v); t = t.map(v => -v); }
+    let r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+    if (r3[0] * -t[0] + r3[1] * -t[1] + r3[2] * -t[2] < 0) r3 = r3.map(v => -v);
+    // camera centre in board coordinates: C = -R^T t, with R = [r1 r2 r3] as columns
+    const C = [-(r1[0] * t[0] + r1[1] * t[1] + r1[2] * t[2]), -(r2[0] * t[0] + r2[1] * t[1] + r2[2] * t[2]), -(r3[0] * t[0] + r3[1] * t[1] + r3[2] * t[2])];
+    const project = (X, Y, Z) => { const p = [0, 1, 2].map(i => r1[i] * X + r2[i] * Y + r3[i] * Z + t[i]); return [f * p[0] / p[2] + cx, f * p[1] / p[2] + cy, p[2]]; };
+    const ray = (u, v) => { const d = [(u - cx) / f, (v - cy) / f, 1]; return [r1[0] * d[0] + r1[1] * d[1] + r1[2] * d[2], r2[0] * d[0] + r2[1] * d[1] + r2[2] * d[2], r3[0] * d[0] + r3[1] * d[1] + r3[2] * d[2]]; };
+    return { f, cx, cy, C, project, ray };
+  }
+  // Pixels where a dart can show up: rays that pass through the space in front of the board (radius rMax, up to zMax out)
+  function dartMask(cam, roi, rMax, zMax) {
+    const m = new Uint8Array(roi.w * roi.h), C = cam.C; let n = 0;
+    for (let y = 0; y < roi.h; y++) for (let x = 0; x < roi.w; x++) {
+      const D = cam.ray(x + roi.x + .5, y + roi.y + .5); if (Math.abs(D[2]) < 1e-9) continue;
+      // lambda range where 0 <= z <= zMax
+      let l0 = (0 - C[2]) / D[2], l1 = (zMax - C[2]) / D[2]; if (l0 > l1) [l0, l1] = [l1, l0]; l0 = Math.max(l0, 0); if (l1 < l0) continue;
+      // min of |xy|^2 over [l0, l1]
+      const A = D[0] * D[0] + D[1] * D[1], B = 2 * (C[0] * D[0] + C[1] * D[1]); let lm = A > 0 ? -B / (2 * A) : l0; lm = Math.min(l1, Math.max(l0, lm));
+      const px = C[0] + lm * D[0], py = C[1] + lm * D[1];
+      if (px * px + py * py <= rMax * rMax) { m[y * roi.w + x] = 1; n++; }
+    }
+    m.count = n; return m;
+  }
+
   // Bounding box (in image pixels) of the board out to radius rMax, clamped to the frame.
   function roiFor(Hbi, W, H, rMax) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -62,6 +102,58 @@
       out[y * w + x] = s / c;
     }
     return out;
+  }
+
+  // RGBA -> three blurred planes: brightness and two colour differences (red-green, blue-green, centred on 128).
+  // Colour helps where a dart is about as bright as the board behind it (silver barrel on beige sisal).
+  function blur3(src, w, h) {
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) { const y0 = y > 0 ? y - 1 : y, y1 = y < h - 1 ? y + 1 : y;
+      for (let x = 0; x < w; x++) { const x0 = x > 0 ? x - 1 : x, x1 = x < w - 1 ? x + 1 : x; let s = 0, c = 0;
+        for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) { s += src[yy * w + xx]; c++; }
+        out[y * w + x] = s / c; } }
+    return out;
+  }
+  function planes(rgba, w, h) {
+    const n = w * h, Y = new Uint8Array(n), A = new Uint8Array(n), B = new Uint8Array(n);
+    for (let i = 0, j = 0; j < n; i += 4, j++) {
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      Y[j] = (r * 77 + g * 150 + b * 29) >> 8; A[j] = ((r - g) >> 1) + 128; B[j] = ((b - g) >> 1) + 128;
+    }
+    return { y: blur3(Y, w, h), a: blur3(A, w, h), b: blur3(B, w, h) };
+  }
+  // Tolerant change test on packed frames [brightness | colour A | colour B], each w x h.
+  // A pixel changed if any plane differs from every pixel around the same spot in the reference.
+  function diffTol3(a, b, mask, thr, w, h, bin) {
+    const n = w * h, tc = Math.max(8, Math.round(thr * 0.7));
+    let cnt = 0;
+    for (let y = 0; y < h; y++) {
+      const y0 = y > 0 ? y - 1 : y, y1 = y < h - 1 ? y + 1 : y;
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!mask[i]) { if (bin) bin[i] = 0; continue; }
+        const x0 = x > 0 ? x - 1 : x, x1 = x < w - 1 ? x + 1 : x;
+        let on = 0;
+        for (let pl = 0; pl < 3 && !on; pl++) {
+          const o = pl * n, v = a[o + i], t = pl ? tc : thr; let mn = 255, mx = 0;
+          for (let yy = y0; yy <= y1; yy++) { const r = o + yy * w; for (let xx = x0; xx <= x1; xx++) { const q = b[r + xx]; if (q < mn) mn = q; if (q > mx) mx = q; } }
+          if (v > mx + t || v < mn - t) on = 1;
+        }
+        if (bin) bin[i] = on; cnt += on;
+      }
+    }
+    return cnt;
+  }
+  // Same test at one point (for tracing a thin tip), with its own threshold
+  function changedAt(a, b, w, h, x, y, thr) {
+    x = Math.round(x); y = Math.round(y); if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return false;
+    const n = w * h, tc = Math.max(6, Math.round(thr * 0.7)), i = y * w + x;
+    for (let pl = 0; pl < 3; pl++) {
+      const o = pl * n, v = a[o + i], t = pl ? tc : thr; let mn = 255, mx = 0;
+      for (let yy = y - 1; yy <= y + 1; yy++) for (let xx = x - 1; xx <= x + 1; xx++) { const q = b[o + yy * w + xx]; if (q < mn) mn = q; if (q > mx) mx = q; }
+      if (v > mx + t || v < mn - t) return true;
+    }
+    return false;
   }
 
   // Count of masked pixels whose brightness changed by more than thr; fills bin (0/1) when given.
@@ -147,18 +239,25 @@
       for (let i = 0; i < n; i++) h[i] = X[i] * ndir.x + Y[i] * ndir.y;
       const idx = Array.from(h.keys()).sort((a, b) => h[a] - h[b]).slice(0, Math.max(3, Math.round(n * 0.05)));
       let sx = 0, sy = 0; idx.forEach(i => { sx += X[i]; sy += Y[i]; });
-      return { x: sx / idx.length, y: sy / idx.length, len: span, elong, how: 'normal' };
+      let fx = 0, fy = 0; const top = Array.from(h.keys()).sort((a, b) => h[b] - h[a]).slice(0, Math.max(3, Math.round(n * 0.05)));
+      top.forEach(i => { fx += X[i]; fy += Y[i]; });
+      return { x: sx / idx.length, y: sy / idx.length, len: span, elong, how: 'normal', dir: { x: -ndir.x, y: -ndir.y }, far: { x: fx / top.length, y: fy / top.length }, wTip: 1, wFar: 1 };
     } else {
       const width = (lo) => { let a = Infinity, b = -Infinity;
         for (let i = 0; i < n; i++) if (lo ? t[i] < tmin + band : t[i] > tmax - band) { a = Math.min(a, s[i]); b = Math.max(b, s[i]); }
         return b - a; };
       sign = width(true) < width(false) ? 1 : -1;      // 1 = tip at tmin
     }
-    // average the few most extreme pixels at the tip end
-    const tip = sign === 1 ? tmin : tmax, eps = Math.max(1.5, span * 0.03);
-    let sx = 0, sy = 0, c = 0;
-    for (let i = 0; i < n; i++) if (Math.abs(t[i] - tip) <= eps) { sx += X[i]; sy += Y[i]; c++; }
-    return { x: sx / c, y: sy / c, len: span, elong, how: ndir && Math.abs(along) > 0.3 ? 'normal' : 'width' };
+    // average the few most extreme pixels at the tip end, and at the far (flight) end
+    const tip = sign === 1 ? tmin : tmax, far = sign === 1 ? tmax : tmin, eps = Math.max(1.5, span * 0.03);
+    let sx = 0, sy = 0, c = 0, fx = 0, fy = 0, fc = 0;
+    for (let i = 0; i < n; i++) { if (Math.abs(t[i] - tip) <= eps) { sx += X[i]; sy += Y[i]; c++; } if (Math.abs(t[i] - far) <= eps) { fx += X[i]; fy += Y[i]; fc++; } }
+    const width = (lo) => { let a = Infinity, b = -Infinity;
+      for (let i = 0; i < n; i++) if (lo ? t[i] < tmin + band : t[i] > tmax - band) { a = Math.min(a, s[i]); b = Math.max(b, s[i]); }
+      return Math.max(1, b - a); };
+    const wLo = width(true), wHi = width(false);
+    return { x: sx / c, y: sy / c, len: span, elong, how: ndir && Math.abs(along) > 0.3 ? 'normal' : 'width',
+      dir: { x: ax * -sign, y: ay * -sign }, far: { x: fx / fc, y: fy / fc }, wTip: sign === 1 ? wLo : wHi, wFar: sign === 1 ? wHi : wLo };
   }
 
 
@@ -495,7 +594,7 @@
       if (!this.listeners.diag) return;
       const now = performance.now(); this.fpsT = this.fpsT || []; this.fpsT.push(now); while (this.fpsT.length > 10) this.fpsT.shift();
       const fps = this.fpsT.length > 1 ? (this.fpsT.length - 1) * 1000 / (now - this.fpsT[0]) : 0;
-      this.emit('diag', Object.assign({ fps, shake: this.shake, noise: this.noise, thr: this.thrEff, motion: this.diagMotion, change: this.diagChange, area: this.geo ? this.geo.mask.count : 0, status: this.status }, extra || {}));
+      this.emit('diag', Object.assign({ fps, shake: this.shake, noise: this.noise, thr: this.thrEff, motion: this.diagMotion, change: this.diagChange, area: this.geo ? this.geo.area : 0, status: this.status }, extra || {}));
     }
     on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
     emit(ev, data) { (this.listeners[ev] || []).forEach(fn => fn(data)); }
@@ -542,13 +641,20 @@
       const px = this.cal.pts.map(([u, v]) => [u * this.W, v * this.H]);
       const Hib = O.homography(px, O.CAL_TARGETS); if (!Hib) return;
       const Hbi = O.invert(Hib);
-      const roi = roiFor(Hbi, this.W, this.H, 235);
-      const mask = maskFor(Hib, roi, 235);
-      const f = 0.75 * Math.max(this.W, this.H);
+      const cam = camModel(Hbi, this.W, this.H), f = cam.f;
+      // region of interest: the board face plus the space in front of it where flights stick out
+      let roi = roiFor(Hbi, this.W, this.H, 235);
+      { let x0 = roi.x, y0 = roi.y, x1 = roi.x + roi.w, y1 = roi.y + roi.h;
+        for (let a = 0; a < 360; a += 10) for (const z of [80, 160]) { const p = cam.project(235 * Math.cos(a * Math.PI / 180), 235 * Math.sin(a * Math.PI / 180), z);
+          if (p[2] > 0) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } }
+        x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(this.W, Math.ceil(x1)); y1 = Math.min(this.H, Math.ceil(y1));
+        roi = { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) }; }
+      const face = maskFor(Hib, roi, 235), mask = dartMask(cam, roi, 235, 160);
+      for (let i = 0; i < mask.length; i++) if (face[i] && !mask[i]) { mask[i] = 1; mask.count++; }
       // 25 mm on the board, in image pixels (pieces of one dart closer than this are joined)
       const [ax, ay] = O.apply(Hbi, 0, 0), [bx, by] = O.apply(Hbi, 0, 25), [cx, cy] = O.apply(Hbi, 25, 0);
       const mergePx = Math.max(Math.hypot(bx - ax, by - ay), Math.hypot(cx - ax, cy - ay));
-      this.geo = { Hib, Hbi, roi, mask, f, mergePx };
+      this.geo = { Hib, Hbi, roi, mask, area: face.count, f, cam, mergePx };
       this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
     rebase() { this.stable = 0; this.turnPx = null; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
@@ -590,7 +696,11 @@
       const oldEmpty = this.empty, oldRoi = this.geo.roi;
       this.cal = Object.assign({}, this.cal, { pts, ref: Object.assign({}, ref, { pts: rpts }), aligned: now });
       this.buildGeometry();
-      if (oldEmpty) this.empty = warpRoi(oldEmpty, oldRoi, this.geo.roi, T);
+      if (oldEmpty) {
+        const on = oldRoi.w * oldRoi.h, nr = this.geo.roi, nn = nr.w * nr.h, E = new Uint8Array(nn * 3);
+        for (let k = 0; k < 3; k++) E.set(warpRoi(oldEmpty.subarray(k * on, (k + 1) * on), oldRoi, nr, T), k * nn);
+        this.empty = E;
+      }
       res.moved = true; res.cal = this.cal;
       this.emit('realigned', res);
       return res;
@@ -601,8 +711,8 @@
       const g = this.geo, r = g.roi, P = 14;
       const x0 = Math.max(0, r.x - P), y0 = Math.max(0, r.y - P), x1 = Math.min(this.W, r.x + r.w + P), y1 = Math.min(this.H, r.y + r.h + P);
       this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
-      const img = this.ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
-      return { g: grey(img.data, x1 - x0, y1 - y0), w: x1 - x0, h: y1 - y0, ox: r.x - x0, oy: r.y - y0 };
+      const img = this.ctx.getImageData(x0, y0, x1 - x0, y1 - y0), pl = planes(img.data, x1 - x0, y1 - y0);
+      return { g: pl.y, a: pl.a, b: pl.b, w: x1 - x0, h: y1 - y0, ox: r.x - x0, oy: r.y - y0, x0, y0 };
     }
     // One dart can show up as separate pieces (flight, barrel) when the shaft is hard to see.
     // Pieces lined up along the direction a dart sticks out of the board, within a dart's length, are one dart.
@@ -653,16 +763,20 @@
           this.shake = { T, dx: ux - cx, dy: uy - cy, n: pairs.length, ok: true };
         } else this.shake = Object.assign({}, this.shake, { n: pairs.length, ok: false });
       }
-      const out = this.stabBuf && this.stabBuf.length === r.w * r.h ? this.stabBuf : (this.stabBuf = new Uint8Array(r.w * r.h));
-      if (this.shake.T) return warpInto(Fp.g, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.T, r.w, r.h, out).slice();
-      return shiftInto(Fp.g, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.dx, this.shake.dy, r.w, r.h, out).slice();
+      const n = r.w * r.h, F = new Uint8Array(n * 3), tmp = new Uint8Array(n);
+      [Fp.g, Fp.a, Fp.b].forEach((src, k) => {
+        if (this.shake.T) warpInto(src, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.T, r.w, r.h, tmp);
+        else shiftInto(src, Fp.w, Fp.h, Fp.ox, Fp.oy, this.shake.dx, this.shake.dy, r.w, r.h, tmp);
+        F.set(tmp, k * n);
+      });
+      return F;
     }
 
     tick() {
       if (!this.running || !this.video.videoWidth) return;
       if (this.W !== Math.round(this.video.videoWidth * Math.min(1, 1280 / Math.max(this.video.videoWidth, this.video.videoHeight)))) this.resize();
       if (!this.calOk() || !this.geo) { this.setStatus(this.cal ? 'orientation' : 'uncalibrated'); return; }
-      const g = this.geo, Fp = this.grab(), area = g.mask.count, W = g.roi.w, H = g.roi.h;
+      const g = this.geo, Fp = this.lastFp = this.grab(), area = g.area, W = g.roi.w, H = g.roi.h;
       // frozen picture? (iOS can stop updating a hidden video)
       const probe = Fp.g[(Fp.h >> 1) * Fp.w + (Fp.w >> 1)] + Fp.g[(Fp.h >> 2) * Fp.w + (Fp.w >> 2)] * 3 + Fp.g[((Fp.h * 3) >> 2) * Fp.w + ((Fp.w * 3) >> 2)] * 7;
       let rawSum = 0; for (let i = 0; i < Fp.g.length; i += 97) rawSum += Fp.g[i];
@@ -675,16 +789,16 @@
       this.cur = F;
       if (!this.ref) { this.ref = F.slice(); if (!this.empty || this.empty.length !== F.length) this.empty = F.slice(); this.prev = F; return; }
       // sensor noise (rises in low light) sets the floor for what counts as a change
-      let nd = 0, nc = 0; for (let i = 0; i < F.length; i += 53) if (g.mask[i]) { nd += Math.abs(F[i] - this.prev[i]); nc++; }
+      let nd = 0, nc = 0; for (let i = 0; i < W * H; i += 53) if (g.mask[i]) { nd += Math.abs(F[i] - this.prev[i]); nc++; }
       const nz = nc ? nd / nc : 0; this.noise = this.noise == null ? nz : this.noise * 0.9 + Math.min(nz, this.noise * 3 + 2) * 0.1;
       const thr = this.thrEff = Math.max(this.thr, Math.round(this.noise * 3 + 6));
-      const motion = diffTol(F, this.prev, g.mask, thr, W, H); this.prev = F;
+      const motion = diffTol3(F, this.prev, g.mask, thr, W, H); this.prev = F;
       this.diagMotion = motion;
       if (motion > minPx * 0.6) { this.stable = 0; this.bigSince = 0; if (this.mode !== 'idle') this.setStatus('moving'); this.emitDiag({ minPx }); return; }
       if (++this.stable < this.stableNeeded) { this.emitDiag({ minPx }); return; }
       // A check when a game or turn starts, and whenever the whole view looks different while still
       if (this.alignCheck) { this.alignCheck = false; const r = this.tryAlign(true); if (r && r.moved) return; }
-      const nAll = diffTol(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, thr, W, H);
+      const nAll = diffTol3(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, thr, W, H);
       this.diagChange = nAll; this.emitDiag({ minPx });
       if (nAll > maxPx) {
         this.bigSince = this.bigSince || Date.now();
@@ -711,7 +825,7 @@
       this.bigSince = 0;
 
       if (this.mode === 'removal') {
-        const nE = diffTol(F, this.empty, g.mask, thr, W, H);
+        const nE = diffTol3(F, this.empty, g.mask, thr, W, H);
         if (nE < minPx) {
           blend(this.empty, F); this.ref = F.slice();
           this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared');
@@ -719,12 +833,12 @@
         return;
       }
       if (this.mode !== 'watch') {
-        const nE = diffTol(F, this.empty, g.mask, thr, W, H);
+        const nE = diffTol3(F, this.empty, g.mask, thr, W, H);
         if (nE < minPx) blend(this.empty, F);
         this.setStatus('ready'); return;
       }
-      const bin = new Uint8Array(F.length);
-      const n = diffTol(F, this.ref, g.mask, thr, W, H, bin);
+      const bin = new Uint8Array(W * H);
+      const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
       if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
       if (n < minPx) { blend(this.ref, F); this.setStatus('watching'); return; }
       if (n > maxPx) { this.setStatus('blocked'); return; }
@@ -734,8 +848,8 @@
       if (found.length > 3) { const r = this.tryAlign(true); if (r && r.moved) return; }
       const darts = [];
       // pieces that mostly cover a dart already found this turn are that dart again, not a new one
-      this.turnPx = this.turnPx || new Uint8Array(F.length);
-      if (this.turnPx.length !== F.length) this.turnPx = new Uint8Array(F.length);
+      this.turnPx = this.turnPx || new Uint8Array(W * H);
+      if (this.turnPx.length !== W * H) this.turnPx = new Uint8Array(W * H);
       const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
       for (const px of found) for (const p of px) this.turnPx[p] = 1;
       if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
@@ -745,9 +859,12 @@
         const [bx, by] = O.apply(g.Hib, cx, cy);
         const nd = normalDir(g.Hbi, bx, by, g.f, this.W / 2, this.H / 2);
         const tip = tipOf(px, g.roi.w, nd);
-        const ix = tip.x + g.roi.x, iy = tip.y + g.roi.y;
+        const fin = this.refineTip(F, tip, nd, thr, W, H);
+        const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         const [x, y] = O.apply(g.Hib, ix, iy);
-        darts.push(Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length }));
+        const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
+        darts.push(d);
+        try { this.snapshot(px, tip, fin, d); } catch (e) { /* snapshots are only for checking */ }
       }
       this.ref = F.slice();
       this.last = { darts, at: Date.now() };
@@ -755,8 +872,101 @@
       this.emit('darts', darts);
     }
   }
+  // Pixel position in the stabilised ROI -> position in the current camera frame (processing size)
+  Vision.prototype.toFrame = function (x, y) {
+    const F = this.lastFp, T = this.shake && this.shake.T;
+    let u = x + F.ox, v = y + F.oy;
+    if (T) [u, v] = affApply(T, u, v); else { u += this.shake.dx || 0; v += this.shake.dy || 0; }
+    return [u + F.x0, v + F.y0];
+  };
+  // The visible part of a dart often stops before the board: the thin point and a silver barrel barely show.
+  // 1) follow the dart's line further towards the board with a more sensitive test;
+  // 2) if the dart still looks far too short and its far end is wide (a flight), place the tip one dart length from the flight.
+  Vision.prototype.refineTip = function (F, tip, nd, thr, W, H) {
+    const pxPerMm = nd ? nd.len / 40 : 0, dir = tip.dir;
+    const out = { x: tip.x, y: tip.y, how: 'seen', raw: { x: tip.x, y: tip.y } };
+    if (!dir || !pxPerMm) return out;
+    const TR = this.trace || {};
+    const low = Math.max(TR.lowMin || 6, Math.round(thr * (TR.lowK || 0.6))), gapMax = Math.max(TR.gapPx || 2, pxPerMm * (TR.gapMm || 1.5)), maxExt = Math.max(10, pxPerMm * 70);
+    const px = -dir.y, py = dir.x, side = TR.side == null ? 1 : TR.side;   // across the dart
+    let last = 0, run = 0, lastRun = 0;
+    if (!TR.off) for (let t = 0.5; t <= maxExt && t - last <= gapMax; t += 0.5) {
+      const cx = tip.x + dir.x * t, cy = tip.y + dir.y * t;
+      if (cx < 2 || cy < 2 || cx >= W - 2 || cy >= H - 2) break;
+      const hit = changedAt(F, this.ref, W, H, cx, cy, low) || (side && (changedAt(F, this.ref, W, H, cx + px * side, cy + py * side, low) || changedAt(F, this.ref, W, H, cx - px * side, cy - py * side, low)));
+      if (hit) { run++; if (run >= 2) { last = t; lastRun = run; } } else run = 0;    // needs two hits in a row: a line, not specks
+    }
+    const back = TR.back == null ? 2 : TR.back;   // blur and the 1 px tolerance make the traced line about 2 px too long
+    if (last > back) { last -= back; out.x = tip.x + dir.x * last; out.y = tip.y + dir.y * last; out.how = 'traced'; out.traced = last / pxPerMm; }
+    // 3D check: the dart as a straight stick of length L (tip to the back of the flight). The flight end sits on the
+    // camera ray through the far end of the dart in the picture; the tilt is the one whose projected line matches the
+    // dart's angle in the picture. That gives where the stick enters the board, and how high up our lowest seen point is.
+    const g = this.geo, cam = g && g.cam;
+    if (cam && tip.far) {
+      const toImg = (x, y) => [x + g.roi.x, y + g.roi.y];
+      const [fu, fv] = toImg(tip.far.x, tip.far.y), C = cam.C, D = cam.ray(fu, fv), [su, sv] = toImg(out.x, out.y);
+      const ox = -dir.x, oy = -dir.y;
+      const model = (L) => {
+        let best = null;
+        for (let bd = -20; bd <= 50; bd += 1) {
+          const b = bd * Math.PI / 180, d = [0, Math.sin(b), Math.cos(b)];
+          const lam = (L * d[2] - C[2]) / D[2]; if (!(lam > 0)) continue;
+          const Q = [C[0] + lam * D[0], C[1] + lam * D[1], L * d[2]], P = [Q[0] - L * d[0], Q[1] - L * d[1], 0];
+          const pi = cam.project(P[0], P[1], 0), qi = cam.project(Q[0], Q[1], Q[2]);
+          const vx = qi[0] - pi[0], vy = qi[1] - pi[1], vl = Math.hypot(vx, vy); if (vl < 1) continue;
+          const err = Math.acos(Math.max(-1, Math.min(1, (vx * ox + vy * oy) / vl)));
+          if (!best || err < best.err) best = { err, pi, qi, b: bd };
+        }
+        if (!best || best.err > 12 * Math.PI / 180) return null;
+        const vx = best.qi[0] - best.pi[0], vy = best.qi[1] - best.pi[1];
+        best.h = ((su - best.pi[0]) * vx + (sv - best.pi[1]) * vy) / (vx * vx + vy * vy) * L;   // height of the lowest seen point
+        return best;
+      };
+      // Learn the dart length: the L at which the lowest seen point sits on the board (median over many darts)
+      let lo = 70, hi = 230, mlo = model(lo), mhi = model(hi);
+      if (mlo && mhi && mlo.h <= 0 && mhi.h >= 0) {
+        for (let k = 0; k < 14; k++) { const mid = (lo + hi) / 2, mm = model(mid); if (!mm) break; if (mm.h > 0) hi = mid; else lo = mid; }
+        const Lfit = (lo + hi) / 2;
+        this.lenSamples = (this.lenSamples || []).concat([Math.round(Lfit)]).slice(-40);
+        out.lenFit = Lfit; this.emit('len', this.lenSamples);
+      }
+      const Ls = (this.lenSamples || []).slice().sort((a, b) => a - b), L = Ls.length >= 5 ? Ls[Ls.length >> 1] : null;
+      if (L) {
+        const m = model(L);
+        if (m) { out.seenHeight = m.h; out.tilt = m.b;
+          // only when the lowest seen point is clearly well above the board (barrel and point not seen)
+          if (m.h > 30) { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
+      }
+    }
+    return out;
+  };
+  // A small picture of each detection: what changed (blue), the dart's line, where the tip was put
+  Vision.prototype.snapshot = function (px, tip, fin, d) {
+    if (typeof document === 'undefined' || !this.canvas.getContext) return;
+    const g = this.geo, w = g.roi.w, P = (x, y) => this.toFrame(x, y);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const pts = [tip.far, fin, tip.raw || tip].map(p => P(p.x, p.y));
+    for (let k = 0; k < px.length; k += 3) { const [u, v] = P(px[k] % w, (px[k] - px[k] % w) / w); pts.push([u, v]); }
+    pts.forEach(([u, v]) => { x0 = Math.min(x0, u); y0 = Math.min(y0, v); x1 = Math.max(x1, u); y1 = Math.max(y1, v); });
+    const pad = 24, side = Math.max(90, x1 - x0 + pad * 2, y1 - y0 + pad * 2), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const sx = Math.max(0, cx - side / 2), sy = Math.max(0, cy - side / 2), k = 240 / side;
+    const c = this.snapCanvas || (this.snapCanvas = document.createElement('canvas')); c.width = 240; c.height = 240;
+    const x = c.getContext('2d');
+    x.fillStyle = '#000'; x.fillRect(0, 0, 240, 240);
+    x.drawImage(this.canvas, sx, sy, side, side, 0, 0, 240, 240);
+    const S = (u, v) => [(u - sx) * k, (v - sy) * k];
+    x.fillStyle = 'rgba(121,184,247,.45)';
+    for (let i = 0; i < px.length; i += 2) { const [u, v] = S(...P(px[i] % w, (px[i] - px[i] % w) / w)); x.fillRect(u - 1, v - 1, 2, 2); }
+    const [fa, fb] = S(...P(tip.far.x, tip.far.y)), [ta, tb] = S(...P(fin.x, fin.y)), [ra, rb] = S(...P(tip.x, tip.y));
+    x.strokeStyle = 'rgba(242,245,249,.8)'; x.lineWidth = 1.5; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(fa, fb); x.lineTo(ta, tb); x.stroke(); x.setLineDash([]);
+    x.fillStyle = '#F7A14A'; x.beginPath(); x.arc(ra, rb, 3.5, 0, 7); x.fill();
+    x.strokeStyle = '#6CCF97'; x.lineWidth = 2.5; x.beginPath(); x.arc(ta, tb, 7, 0, 7); x.stroke();
+    const snap = { url: c.toDataURL('image/jpeg', 0.8), label: O.label(d), how: fin.how, seenMm: fin.seenMm, at: Date.now() };
+    this.snaps = [snap].concat(this.snaps || []).slice(0, 8);
+    this.emit('snap', snap);
+  };
   function blend(dst, src) { for (let i = 0; i < dst.length; i++) dst[i] = (dst[i] * 7 + src[i]) >> 3; }
 
-  const api = { normalDir, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, pickCorners, trackPatch, shiftInto, Vision };
+  const api = { normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheVision = api;
 })(typeof window !== 'undefined' ? window : this);

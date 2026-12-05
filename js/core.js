@@ -237,37 +237,60 @@
     return S;
   }
 
-  /* Killer: hit your own double to become a killer, then hit other players' doubles to take their lives */
+  /* Killer.
+     Start rule (opts.start): 'double' = hit your own double once to become a killer;
+                              'count'  = hit your own number to count up to your lives (single 1, double 2, treble 3).
+     Taking lives (opts.hit):  'd' doubles only, 'dt' doubles and trebles (1 life each), 'any' any hit on the number
+                              (single 1, double 2, treble 3). Older games stored opts.trebles instead of opts.hit. */
   function replayKiller(game) {
     const o = game.opts, S = turnBase(game), n = S.n;
-    const lives = o.lives || 3;
+    const lives = o.lives || 3, start = o.start || 'double', hit = o.hit || (o.trebles ? 'dt' : 'd');
     S.lives = Array(n).fill(lives); S.killer = Array(n).fill(false); S.out = Array(n).fill(false);
+    S.progress = Array(n).fill(0); S.need = lives; S.startRule = start; S.hitRule = hit;
     S.numbers = game.numbers.slice();
-    const counts = (d) => d.mult === 2 || (o.trebles && d.mult === 3);
+    const takes = (d) => hit === 'any' ? d.mult >= 1 : hit === 'dt' ? d.mult >= 2 : d.mult === 2;
+    const amount = (d) => hit === 'any' ? d.mult : 1;
     const alive = () => S.out.map((x, k) => x ? -1 : k).filter(k => k >= 0);
     const next = (from) => { for (let k = 1; k <= n; k++) { const q = (from + k) % n; if (!S.out[q]) return q; } return from; };
     game.darts.forEach((d, i) => {
       if (S.over) return;
       const p = S.cur, st = S.stats[p];
       S.turn.push(d); st.darts++;
-      if (d.mult > 0 && counts(d)) {
-        const owner = S.numbers.indexOf(d.seg);
-        if (owner === p) {
-          if (!S.killer[p]) { S.killer[p] = true; st.hits++; S.events.push({ i, type: 'killer', player: p }); }
-          else if (o.ownHurts) { S.lives[p]--; S.events.push({ i, type: 'life', player: p, by: p }); }
-        } else if (owner >= 0 && S.killer[p] && !S.out[owner]) {
-          S.lives[owner]--; st.lifeTaken++; st.hits++;
-          S.events.push({ i, type: 'life', player: owner, by: p });
-        }
-        S.lives.forEach((l, k) => { if (l <= 0 && !S.out[k]) { S.out[k] = true; S.events.push({ i, type: 'out', player: k }); } });
-        const al = alive();
-        if (al.length <= 1) { S.over = true; S.winner = al.length ? al[0] : p; S.events.push({ i, type: 'match', player: S.winner }); }
+      const owner = d.mult > 0 && d.seg !== 25 ? S.numbers.indexOf(d.seg) : -1;
+      if (owner === p) {
+        if (!S.killer[p]) {
+          if (start === 'count') {
+            S.progress[p] = Math.min(lives, S.progress[p] + d.mult); st.hits++;
+            if (S.progress[p] >= lives) { S.killer[p] = true; S.events.push({ i, type: 'killer', player: p }); }
+            else S.events.push({ i, type: 'progress', player: p, n: S.progress[p] });
+          } else if (d.mult === 2) { S.killer[p] = true; S.progress[p] = lives; st.hits++; S.events.push({ i, type: 'killer', player: p }); }
+        } else if (o.ownHurts && takes(d)) { S.lives[p] -= amount(d); S.events.push({ i, type: 'life', player: p, by: p }); }
+      } else if (owner >= 0 && S.killer[p] && !S.out[owner] && takes(d)) {
+        const a = Math.min(amount(d), Math.max(0, S.lives[owner]));
+        S.lives[owner] -= amount(d); st.lifeTaken += a; st.hits++;
+        S.events.push({ i, type: 'life', player: owner, by: p, n: amount(d) });
       }
+      S.lives.forEach((l, k) => { if (l <= 0 && !S.out[k]) { S.out[k] = true; S.events.push({ i, type: 'out', player: k }); } });
+      const al = alive();
+      if (al.length <= 1 && !S.over) { S.over = true; S.winner = al.length ? al[0] : p; S.events.push({ i, type: 'match', player: S.winner }); }
       if (S.over || S.turn.length === 3 || forcedEnd(game, i) || S.out[p]) {
         S.lastTurn = { player: p, darts: S.turn.slice() }; S.turn = []; if (!S.over) S.cur = next(p);
       }
     });
     return S;
+  }
+
+  /* Killer numbers thrown with the other hand: each player throws until they hit a free number (1-20).
+     throws: [{player, seg}] in order. Returns {done, numbers, thrower, last} */
+  function numberThrow(nPlayers, throws) {
+    const numbers = Array(nPlayers).fill(null); let k = 0, last = null;
+    for (const t of throws) {
+      if (k >= nPlayers) break;
+      const ok = t.seg >= 1 && t.seg <= 20 && !numbers.includes(t.seg);
+      last = { player: k, seg: t.seg, ok, reason: ok ? null : (t.seg >= 1 && t.seg <= 20 ? 'taken' : t.seg === 25 ? 'bull' : 'miss') };
+      if (ok) { numbers[k] = t.seg; k++; }
+    }
+    return { done: k >= nPlayers, numbers, thrower: k < nPlayers ? k : null, last };
   }
 
   // Darts left in the current turn (the turn may have ended early on a bust or a forced end).
@@ -307,12 +330,12 @@
         highCo: st.highCo, n180: st.n180, n140: st.n140, n100: st.n100, bestLeg: st.bestLeg, legs: st.legsWon, sets: st.setsWon
       });
       if (game.type === 'atc') Object.assign(o, { hits: st.hits, rate: st.darts ? st.hits / st.darts * 100 : 0, pos: S.pos[k] });
-      if (game.type === 'killer') Object.assign(o, { taken: st.lifeTaken, lives: S.lives[k], number: S.numbers[k] });
+      if (game.type === 'killer') Object.assign(o, { taken: st.lifeTaken, lives: S.lives[k], number: S.numbers[k], killer: S.killer[k] });
       return o;
     });
   }
 
   const api = { R, ORDER, segAt, scoreAt, dart, label, pointFor, segAngle, homography, apply, invert, solve, CAL_TARGETS, CAL_NAMES,
-    checkout, replay, dartsLeft, bullOff, summary };
+    checkout, replay, dartsLeft, bullOff, numberThrow, summary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Oche = api;
 })(typeof window !== 'undefined' ? window : this);

@@ -462,6 +462,7 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .opt > div{min-width:0}
 .opt small{display:block;color:var(--faint);font-size:12px;line-height:1.35;margin-top:4px}
 .opt .dd{width:132px;flex-shrink:0}
+.opt .dd.wide{width:176px}
 .input{font-size:16px}
 .input input{font-size:16px}
 .dd-btn{font-size:15px}
@@ -504,7 +505,7 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .meter{height:3px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:10px}
 .meter i{display:block;height:100%;background:var(--text);border-radius:3px;transform-origin:left;transition:transform .3s var(--ease)}
 
-.turn{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:8px;align-items:center;margin-top:16px}
+.turn{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;grid-auto-flow:column;gap:8px;align-items:center;margin-top:16px}
 .slot{appearance:none;font:inherit;height:52px;border-radius:12px;border:1px dashed var(--line-strong);background:transparent;color:var(--faint);font-size:20px;font-weight:400;display:flex;align-items:center;justify-content:center;line-height:1;cursor:pointer;min-width:0}
 .slot.filled{border-style:solid;border-color:var(--line);background:var(--chip);color:var(--text)}
 .slot.sel{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
@@ -618,15 +619,55 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .rolehelp{font-size:13px;color:var(--faint);line-height:1.5;margin:16px 0 0;max-width:52ch}
 .opt.stackopt{flex-direction:column;align-items:stretch;gap:12px}
 .opt.stackopt .dd{width:100%}
+.snaps{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.snap{margin:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#000}
+.snap img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+.snap figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;height:36px;padding:0 12px;font-size:13px;background:var(--chip);color:var(--muted);line-height:1}
+.snap figcaption b{font-weight:500;color:var(--text)}
 .dim{position:fixed;inset:0;z-index:90;background:#000;display:flex;align-items:center;justify-content:center;text-align:center;color:#6a6a6a}
 .dim div{display:flex;flex-direction:column;gap:8px;font-size:14px}
 .dim b{font-weight:400;font-size:18px;color:#8a8a8a}
 .dim small{font-size:12px;color:#4a4a4a}
 
-@media (orientation:landscape) and (max-height:560px){
-  .match-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.9fr);gap:20px;align-items:start}
-  .match-grid .boardwrap{margin-top:0}
-  .pc .big{font-size:52px}
+/* Game screens fit the screen: no scrolling. JS sets --vh (inner height) and --top (bottom of the header). */
+body.playing .app{max-width:none;padding-top:12px;padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+body.playing .playgrid{display:grid;gap:12px;height:calc(var(--vh,100vh) - var(--top,57px) - 24px - env(safe-area-inset-bottom,0px));min-height:240px;max-width:1280px;margin:0 auto;
+  grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"bar" "left" "board" "act"}
+body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"left" "board" "act"}
+.mbar{grid-area:bar;display:flex;align-items:center;gap:8px;min-width:0}
+.mtitle{flex:1;min-width:0;font-size:14px;font-weight:500;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4;padding-left:4px}
+.mbar .btn.icon{width:30px}
+.pleft{grid-area:left;display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0}
+.pleft > *{margin-top:0!important}
+.pboard{grid-area:board;position:relative;min-height:0;min-width:0}
+.pboard .boardwrap{margin:0;width:100%;height:100%;aspect-ratio:auto}
+.pact{grid-area:act;display:flex;flex-direction:column;gap:8px}
+.pact .actions{margin-top:0}
+.pboard .mini-cam{position:absolute;right:0;top:0;width:min(46%,360px);margin:0;z-index:2;box-shadow:var(--shadow);border-radius:14px}
+.playgrid .pc{padding:10px 14px}
+.playgrid .pc .big{font-size:clamp(34px,min(11vw,8vh),84px);margin:6px 0}
+.playgrid .players.many .pc .big{font-size:clamp(26px,4.5vh,40px)}
+.playgrid .players.many{grid-template-columns:repeat(2,minmax(0,1fr))}
+.playgrid .state{margin:0;min-height:40px;font-size:14px}
+.playgrid .hint{margin:0;min-height:24px}
+.playgrid .hint:empty{display:none}
+.playgrid .turn{margin:0}
+.playgrid .slot{height:48px}
+#boList{margin:0;overflow:auto;min-height:0}
+@media (orientation:landscape){
+  body.playing .playgrid{grid-template-columns:minmax(300px,1fr) minmax(0,1.3fr);grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"bar board" "left board" "act board";column-gap:24px}
+  body.playing #bulloff.playgrid{grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"left board" "act board"}
+  .pleft{overflow:auto}
+}
+@media (orientation:landscape) and (max-height:500px){
+  body.playing .app{padding-top:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+  body.playing .playgrid{gap:8px;height:calc(var(--vh,100vh) - var(--top,57px) - 16px - env(safe-area-inset-bottom,0px))}
+  .pleft{gap:8px}
+  .playgrid .pc{padding:8px 12px}
+  .playgrid .state{min-height:34px;font-size:13px}
+  .playgrid .pc .big{font-size:clamp(26px,9vh,40px)}
+  .playgrid .slot{height:40px}
+  .playgrid .actions .btn{height:40px}
 }
 @media (max-width:380px){.tiles{grid-template-columns:1fr}.kv{grid-template-columns:repeat(2,minmax(0,1fr))}.opt .dd{width:112px}}
 </style>
@@ -729,41 +770,46 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
     </div>
 
     <!-- PLAY: bull-off -->
-    <div id="bulloff" hidden>
-      <div class="title"><h2 id="boTitle">Throw for the bull<em id="boSub">Closest to the centre starts</em></h2></div>
-      <div class="state go" id="boState"></div>
-      <div class="boardwrap" id="boBoard"></div>
-      <ol class="order" id="boList"></ol>
-      <div class="actions" style="grid-template-columns:1fr 1fr">
-        <button class="btn ghost" id="boUndo" type="button"><svg class="i"><use href="#i-undo"/></svg>Undo throw</button>
-        <button class="btn ghost" id="boSkip" type="button">Skip bull-off</button>
+    <div id="bulloff" class="playgrid" hidden>
+      <div class="pleft">
+        <div class="title" style="margin:0;padding:0 4px"><h2 id="boTitle">Throw for the bull<em id="boSub">Closest to the centre starts</em></h2></div>
+        <div class="state go" id="boState"></div>
+        <ol class="order" id="boList"></ol>
       </div>
-      <button class="btn primary big" id="boStart" type="button" style="margin-top:16px" hidden>Start game</button>
+      <div class="pboard"><div class="boardwrap" id="boBoard"></div></div>
+      <div class="pact">
+        <div class="actions" style="grid-template-columns:1fr 1fr">
+          <button class="btn ghost" id="boUndo" type="button"><svg class="i"><use href="#i-undo"/></svg>Undo throw</button>
+          <button class="btn ghost" id="boSkip" type="button">Skip bull-off</button>
+        </div>
+        <button class="btn primary big" id="boStart" type="button" hidden>Start game</button>
+      </div>
     </div>
 
     <!-- PLAY: match -->
-    <div id="match" hidden>
-      <div class="match-grid">
-        <div>
-          <div class="players" id="pboard"></div>
-          <div class="turn" id="turn"></div>
-          <div class="hint" id="hint"></div>
-          <div class="state" id="mState"></div>
-        </div>
-        <div>
-          <div class="boardwrap" id="mBoard"></div>
-          <div class="mini-cam" id="miniCam" hidden></div>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn ghost" id="mUndo" type="button"><svg class="i"><use href="#i-undo"/></svg>Undo</button>
-        <button class="btn ghost" id="mMiss" type="button">Miss</button>
-        <button class="btn primary" id="mNext" type="button">Next player</button>
-      </div>
-      <div class="minor">
-        <button class="btn ghost sm" id="mCam" type="button"><svg class="i"><use href="#i-eye"/></svg><span>Show camera</span></button>
-        <button class="btn ghost sm" id="mVoice" type="button"><svg class="i"><use href="#i-volume-high"/></svg><span>Caller on</span></button>
+    <div id="match" class="playgrid" hidden>
+      <div class="mbar">
+        <span class="mtitle" id="mTitle"></span>
+        <button class="btn ghost sm icon" id="mCam" type="button" aria-label="Show camera" title="Show camera"><svg class="i"><use href="#i-eye"/></svg></button>
+        <button class="btn ghost sm icon" id="mVoice" type="button" aria-label="Caller on" title="Caller on"><svg class="i"><use href="#i-volume-high"/></svg></button>
         <button class="btn danger sm" id="mQuit" type="button">End game</button>
+      </div>
+      <div class="pleft">
+        <div class="players" id="pboard"></div>
+        <div class="turn" id="turn"></div>
+        <div class="hint" id="hint"></div>
+        <div class="state" id="mState"></div>
+      </div>
+      <div class="pboard">
+        <div class="boardwrap" id="mBoard"></div>
+        <div class="mini-cam" id="miniCam" hidden></div>
+      </div>
+      <div class="pact">
+        <div class="actions">
+          <button class="btn ghost" id="mUndo" type="button"><svg class="i"><use href="#i-undo"/></svg>Undo</button>
+          <button class="btn ghost" id="mMiss" type="button">Miss</button>
+          <button class="btn primary" id="mNext" type="button">Next player</button>
+        </div>
       </div>
     </div>
   </section>
@@ -796,6 +842,9 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
         </ol>
       </div></div>
       <div>
+        <div class="seg" id="camPick" role="group" aria-label="Camera to show" data-on="0" hidden style="margin:0 0 12px">
+          <button type="button" aria-pressed="true"><span>Camera 1</span></button><button type="button" aria-pressed="false"><span>Camera 2</span></button>
+        </div>
         <div class="stage" id="stage">
           <div class="ph" id="stagePh"><svg class="i"><use href="#i-camera"/></svg><span id="stageMsg">The camera is off</span><button class="btn primary" id="camStart" type="button">Start camera</button></div>
           <svg class="ov" id="ov" hidden></svg>
@@ -808,6 +857,10 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
           <button class="btn ghost" id="camTest" type="button" disabled>Test detection</button>
         </div>
         <div class="readout" id="readout"></div>
+        <div id="snapBox" hidden>
+          <div class="sub" style="margin-top:24px">Last detections <small>Blue: what changed · green ring: where the tip was put</small></div>
+          <div class="snaps" id="snaps"></div>
+        </div>
         <div id="calNote" class="notice" hidden><svg class="i"><use href="#i-circle-info"/></svg><span></span></div>
       </div>
       <div>
@@ -815,6 +868,7 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
         <div class="card"><div class="body" style="padding-block:8px">
           <div class="opt"><div>Sensitivity<small>Raise it if darts are missed, lower it if shadows or flicker count as darts</small></div><input type="range" class="range" id="sens" min="10" max="50" step="1" aria-label="Sensitivity"></div>
           <div class="opt"><div>Smallest dart<small>Changes smaller than this are ignored</small></div><input type="range" class="range" id="minSize" min="4" max="40" step="1" aria-label="Smallest dart"></div>
+          <div class="opt"><div>Dart length <b id="dartLenVal" style="font-weight:500"></b><small id="dartLenHelp">Learned from your throws. Used to place the tip when only the flight and shaft can be seen. Reset it when you change darts.</small></div><button class="btn ghost sm" id="dartLenReset" type="button">Reset</button></div>
           <div class="opt"><div>Re-take the empty board<small>Use it after the light in the room changes</small></div><button class="btn ghost sm" id="rebase" type="button">Re-take</button></div>
         </div></div>
       </div>

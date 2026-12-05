@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.5.0';
+  const VERSION = '0.9.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,7 +17,7 @@
     x501: { name: '501', desc: 'Double out, legs and sets', type: 'x01', start: 501 },
     x301: { name: '301', desc: 'The shorter X01 game', type: 'x01', start: 301 },
     atc: { name: 'Around the Clock', desc: '1 to 20, then the bull', type: 'atc' },
-    killer: { name: 'Killer', desc: 'Hit your double, then take lives', type: 'killer' }
+    killer: { name: 'Killer', desc: 'Win your number, then take lives', type: 'killer' }
   };
 
   /* ---------- storage ---------- */
@@ -26,9 +26,10 @@
     set(k, v) { try { localStorage.setItem('oche.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this phone (storage full?)'); return false; } },
     del(k) { try { localStorage.removeItem('oche.' + k); } catch (e) { } }
   };
-  let settings = Object.assign({ cal: null, thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
-    opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true },
+  let settings = Object.assign({ cal: null, lenSamples: [], thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
+    opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true, start: 'double', hit: 'd', numbers: 'throw' },
     bull: true, useCam: false }, store.get('settings', {}));
+  if (settings.opts && !settings.opts.hit) { settings.opts.hit = settings.opts.trebles ? 'dt' : 'd'; settings.opts.start = settings.opts.start || 'double'; settings.opts.numbers = settings.opts.numbers || 'throw'; }
   if (settings.thr === 26) settings.thr = 14;   // old default, before stabilisation
   let roster = store.get('roster', []);
   let history = store.get('history', []);
@@ -158,8 +159,14 @@
   /* ---------- camera ---------- */
   // Device role: 'solo' (scores and films), 'board' (scoreboard, camera on another device), 'camera' (camera only)
   const LINK = window.OcheLink, ROLE = settings.role || 'solo', peerOpts = settings.peer || {};
-  const vision = ROLE === 'board' ? new LINK.RemoteVision(settings.linkCode, peerOpts) : new V.Vision();
-  vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000;
+  // Cameras: this device's own camera (unless it is only a scoreboard) plus cameras on other devices, by code.
+  // With more than one, a Fusion combines their darts; otherwise it simply passes one camera through.
+  const sources = [];
+  if (ROLE === 'board') { sources.push(new LINK.RemoteVision(settings.linkCode, peerOpts)); if (settings.linkCode2) sources.push(new LINK.RemoteVision(settings.linkCode2, peerOpts)); }
+  else { sources.push(new V.Vision()); if (ROLE === 'solo' && settings.linkCode2) sources.push(new LINK.RemoteVision(settings.linkCode2, peerOpts)); }
+  const vision = ROLE === 'camera' ? sources[0] : new LINK.Fusion(sources);
+  const camConfigured = () => ROLE === 'board' ? !!settings.linkCode : !!settings.cal || !!settings.linkCode2;
+  vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000; vision.lenSamples = (settings.lenSamples || []).slice();
   if (settings.cal) vision.setCalibration(settings.cal);
   let host = null;
   if (ROLE === 'camera') {
@@ -170,16 +177,16 @@
     host.on('taken', () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); });
     host.on('state', () => { renderRoleCard(); renderDim(); });
   }
-  if (ROLE === 'board') {
-    vision.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.video.videoWidth && cam.drag < 0) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
-    vision.on('link', () => { renderRoleCard(); renderSetupCam(); if (view === 'camera' && vision.running) vision.setVideo(true); });
-    vision.video.addEventListener('loadedmetadata', () => { if (view === 'camera') camReady(); else if (miniOn) drawOverlay($('#miniOv'), false); });
-  }
-  $('#camHolder').appendChild(vision.video);
+  if (ROLE !== 'camera') {
+    vision.on('cal', cal => { if (view === 'camera' && vision.remote && vision.video.videoWidth && cam.drag < 0) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    vision.on('link', () => { setPill(vision.status); renderRoleCard(); renderSetupCam(); if (view === 'camera' && vision.remote && vision.running) vision.setVideo(true); });
+    sources.forEach((v, i) => { if (v.remote) v.video.addEventListener('loadedmetadata', () => { if (vision.ai !== i) return; if (view === 'camera') camReady(); else if (miniOn) drawOverlay($('#miniOv'), false); }); });
+    sources.forEach(v => $('#camHolder').appendChild(v.video));
+  } else $('#camHolder').appendChild(vision.video);
   const pill = $('#camPill');
   const PILL = { off: 'Camera off', ready: 'Camera ready', watching: 'Watching', moving: 'Movement', pull: 'Pull darts', blocked: 'View blocked',
     uncalibrated: 'Not calibrated', offline: 'Camera offline', nocamera: 'Camera not found', linking: 'Connecting…', nocode: 'No camera code', orientation: 'Rotate phone', moved: 'Camera moved', frozen: 'Picture frozen', denied: 'No camera access', unavailable: 'No camera', unsupported: 'No camera', hit: 'Dart found' };
-  function setPill(s) { pill.dataset.s = s; pill.textContent = PILL[s] || s; }
+  function setPill(s) { pill.dataset.s = s; pill.textContent = (PILL[s] || s) + (vision.count > 1 ? ` · ${vision.runningCount}/${vision.count}` : ''); }
   vision.on('status', s => { if (pill.dataset.s !== 'hit') setPill(s); renderStageMsg(); renderRoleCard(); renderDim(); if (play.phase === 'match') renderMatchState(); });
   pill.addEventListener('click', () => {
     if (play.phase === 'match') { toggleMiniCam(); return; }
@@ -190,12 +197,14 @@
     if (view === 'camera' && cam.testing) { cam.tips = cam.tips.concat(darts); renderReadout(); drawOverlay(); return; }
     if (!play.useCam) return;
     if (play.phase === 'bulloff') { boAdd(darts[0]); return; }
+    if (play.phase === 'numthrow') { ntAdd(darts[0]); return; }
     if (play.phase === 'match') darts.forEach(d => matchAdd(d));
   });
   vision.on('cleared', () => {
     if (view === 'camera' && cam.testing) { cam.tips = []; renderReadout(); drawOverlay(); }
     if (!play.useCam) return;
     if (play.phase === 'bulloff') { play.boWait = false; renderBullOff(); return; }
+    if (play.phase === 'numthrow') { play.boWait = false; renderNumThrow(); return; }
     if (play.phase === 'match') onCleared();
   });
 
@@ -238,11 +247,12 @@
     $$('#gameTiles .tile').forEach(t => t.onclick = () => { settings.game = t.dataset.g; saveSettings(); renderSetup(); });
     renderRules(); renderPlayers();
     $('#optBull').checked = settings.bull;
+    $('#optBull').closest('.opt').hidden = GAMES[settings.game].type === 'killer';   // Killer decides numbers by throwing instead
     renderSetupCam();
     $('#startErr').hidden = true;
   }
   function renderSetupCam() {
-    const camOk = ROLE === 'board' ? !!settings.linkCode : !!settings.cal;
+    const camOk = camConfigured();
     $('#optCam').disabled = !camOk; $('#optCam').checked = camOk && settings.useCam;
     $('#camHint').textContent = ROLE === 'board' ? (settings.linkCode ? `Uses the camera device (code ${settings.linkCode})` : 'Connect a camera device in the Camera tab first')
       : camOk ? 'Darts are found and scored automatically' : 'Calibrate it in the Camera tab first';
@@ -253,8 +263,9 @@
     const tgl = (key, label, help) => { const r = document.createElement('div'); r.className = 'opt';
       r.innerHTML = `<div>${label}<small>${help}</small></div><input type="checkbox" class="tgl" aria-label="${esc(label)}"${o[key] ? ' checked' : ''}>`;
       r.querySelector('input').onchange = e => { o[key] = e.target.checked; saveSettings(); }; box.appendChild(r); };
-    const dd = (key, label, help, options) => { const r = document.createElement('div'); r.className = 'opt';
-      r.innerHTML = `<div>${label}<small>${help}</small></div>`; r.appendChild(dropdown(options, o[key], v => { o[key] = v; saveSettings(); })); box.appendChild(r); };
+    const dd = (key, label, help, options, wide, after) => { const r = document.createElement('div'); r.className = 'opt';
+      r.innerHTML = `<div>${label}<small>${help}</small></div>`; const el = dropdown(options, o[key], v => { o[key] = v; saveSettings(); if (after) after(); });
+      if (wide) el.classList.add('wide'); r.appendChild(el); box.appendChild(r); };
     if (g.type === 'x01') {
       tgl('doubleOut', 'Double out', 'Finish on a double or the bull');
       tgl('doubleIn', 'Double in', 'Scoring starts with a double');
@@ -264,9 +275,12 @@
       tgl('bull', 'Finish on the bull', 'After 20, hit the bull to win');
       tgl('skip', 'Doubles and trebles skip ahead', 'A double moves you on 2 numbers, a treble 3');
     } else {
-      dd('lives', 'Lives', 'Each player starts with', [3, 4, 5].map(n => ({ v: n, t: `${n} lives` })));
-      tgl('trebles', 'Trebles count too', 'Not only doubles take a life');
-      tgl('ownHurts', 'Own double costs a life', 'Once you are a killer');
+      dd('numbers', 'Numbers', 'One dart each with your other hand. Miss, bull or a taken number: throw again', [{ v: 'throw', t: 'Other hand' }, { v: 'random', t: 'Random' }], true);
+      dd('start', 'Start', o.start === 'count' ? 'Hit your own number to count up to your lives (single 1, double 2, treble 3), then you are a killer' : 'Hit your own double once to become a killer',
+        [{ v: 'double', t: 'Own double' }, { v: 'count', t: 'Count up' }], true, renderRules);
+      dd('lives', 'Lives', o.start === 'count' ? 'Each player has this many — and counts up to it' : 'Each player starts with', [3, 4, 5].map(n => ({ v: n, t: `${n} lives` })), true);
+      dd('hit', 'Take lives with', o.hit === 'any' ? 'Any hit on their number: single 1, double 2, treble 3 lives' : 'A hit on their number takes one life', [{ v: 'd', t: 'Doubles' }, { v: 'dt', t: 'Doubles, trebles' }, { v: 'any', t: 'Any hit' }], true, renderRules);
+      tgl('ownHurts', 'Hitting your own number costs a life', 'Once you are a killer, by the same rule');
     }
   }
   function renderPlayers() {
@@ -305,7 +319,7 @@
 
   function gameTitle(g) {
     if (g.type === 'x01') return `${g.opts.start}` + (g.opts.sets ? ` · first to ${g.opts.sets} sets` : g.opts.legs > 1 ? ` · first to ${g.opts.legs} legs` : '');
-    return g.type === 'atc' ? 'Around the Clock' : 'Killer';
+    return g.type === 'atc' ? 'Around the Clock' : 'Killer' + (g.opts && g.opts.start === 'count' ? ' · count up' : '');
   }
 
   function setupError(msg) { const n = $('#startErr'); n.hidden = !msg; if (msg) n.querySelector('span').textContent = msg; }
@@ -315,8 +329,8 @@
     if (g.type === 'killer' && picked.length < 2) return setupError('Killer needs at least two players.');
     const players = picked.map((id, i) => ({ id, name: roster.find(p => p.id === id).name, c: i }));
     const opts = g.type === 'x01' ? { start: g.start, doubleOut: settings.opts.doubleOut, doubleIn: settings.opts.doubleIn, legs: settings.opts.legs, sets: settings.opts.sets }
-      : g.type === 'atc' ? { bull: settings.opts.bull, skip: settings.opts.skip } : { lives: settings.opts.lives, trebles: settings.opts.trebles, ownHurts: settings.opts.ownHurts };
-    await beginGame({ type: g.type, opts, players }, settings.bull && players.length > 1, settings.cal && settings.useCam);
+      : g.type === 'atc' ? { bull: settings.opts.bull, skip: settings.opts.skip } : { lives: settings.opts.lives, start: settings.opts.start, hit: settings.opts.hit, ownHurts: settings.opts.ownHurts, numbers: settings.opts.numbers };
+    await beginGame({ type: g.type, opts, players }, g.type !== 'killer' && settings.bull && players.length > 1, camConfigured() && settings.useCam);
   });
 
   async function beginGame(spec, withBull, withCam) {
@@ -327,6 +341,14 @@
       if (!ok) { play.useCam = false; toast(ROLE === 'board' ? 'Camera device not reachable — check that it is in camera mode. Scoring by tapping for now' : 'Camera unavailable — scoring by tapping instead'); }
     }
     const base = { id: uid(), type: spec.type, opts: spec.opts, created: Date.now(), darts: [] };
+    if (spec.type === 'killer' && spec.opts.numbers === 'throw') {
+      play.nt = { players: spec.players, throws: [], spec: base };
+      play.phase = 'numthrow'; play.boWait = false;
+      if (play.useCam) { vision.rebase(); vision.setMode('watch'); }
+      persist(); enterPlay(); renderNumThrow();
+      speak(`${spec.players[0].name}, throw for your number, with your other hand`);
+      return;
+    }
     if (withBull) {
       play.bo = { players: spec.players, throws: [], spec: base };
       play.phase = 'bulloff'; play.boWait = false;
@@ -367,6 +389,7 @@
       $('#boTitle').firstChild.textContent = 'Bull-off done';
     } else {
       $('#boTitle').firstChild.textContent = st.tie ? 'Tie — throw again' : 'Throw for the bull';
+      $('#boSub').textContent = 'Closest to the centre starts'; $('#boSkip').textContent = 'Skip bull-off';
       const name = P[st.thrower].name;
       if (play.boWait) { s.className = 'state pull'; s.textContent = 'Pull the dart out'; }
       else { s.className = 'state go'; s.textContent = play.useCam ? `${name} to throw` : `${name} to throw — tap where it landed`; }
@@ -375,18 +398,70 @@
       return `<li><i class="dot" style="background:${colOf(p, i)}"></i><span>${esc(p.name)}</span><b style="font-weight:400;padding-right:10px">${t ? (t.dist < 999 ? nf1.format(t.dist) + ' mm' : 'Miss') : '—'}</b></li>`; }).join('');
     $('#boStart').hidden = !st.done; $('#boUndo').disabled = !play.bo.throws.length;
   }
-  $('#boUndo').onclick = () => { play.bo.throws.pop(); play.boWait = false; if (play.useCam) vision.setMode('watch'); persist(); renderBullOff(); };
-  $('#boSkip').onclick = () => finishBullOff(play.bo.players.map((_, i) => i));
-  $('#boStart').onclick = () => { const st = boState(); if (st.done) finishBullOff(st.order); };
+  $('#boUndo').onclick = () => {
+    const nt = play.phase === 'numthrow'; (nt ? play.nt : play.bo).throws.pop(); play.boWait = false;
+    if (play.useCam) vision.setMode('watch'); persist(); nt ? renderNumThrow() : renderBullOff(); };
+  $('#boSkip').onclick = () => { if (play.phase === 'numthrow') finishNumThrow(null); else finishBullOff(play.bo.players.map((_, i) => i)); };
+  $('#boStart').onclick = () => {
+    if (play.phase === 'numthrow') { const st = ntState(); if (st.done) finishNumThrow(st.numbers); return; }
+    const st = boState(); if (st.done) finishBullOff(st.order); };
+
+  /* ======================= KILLER NUMBERS (thrown with the other hand) ======================= */
+  function ntState() { return O.numberThrow(play.nt.players.length, play.nt.throws); }
+  function ntAdd(d) {
+    if (play.phase !== 'numthrow' || play.boWait) return;
+    const before = ntState(); if (before.done) return;
+    const pos = dartPos(d);
+    play.nt.throws.push({ seg: d.mult > 0 ? d.seg : 0, x: pos ? pos.x : null, y: pos ? pos.y : null });
+    const st = ntState(), P = play.nt.players, l = st.last, nm = P[l.player].name;
+    if (l.ok) speak(st.done ? `${nm}, number ${l.seg}. Everyone has a number` : `${nm}, number ${l.seg}. ${P[st.thrower].name}, your turn`);
+    else speak(l.reason === 'taken' ? `${l.seg} is taken. Throw again` : l.reason === 'bull' ? 'Bull. Throw again' : 'Missed. Throw again');
+    if (play.useCam) { play.boWait = true; vision.setMode('removal'); }
+    persist(); renderNumThrow();
+  }
+  function renderNumThrow() {
+    const st = ntState(), P = play.nt.players, s = $('#boState');
+    $('#boTitle').firstChild.textContent = st.done ? 'Numbers are set' : 'Throw for your number';
+    $('#boSub').textContent = 'With your other hand. A miss, the bull or a taken number throws again';
+    const marks = [];
+    let k = 0;
+    play.nt.throws.forEach((t, i) => { const r = O.numberThrow(P.length, play.nt.throws.slice(0, i + 1)).last;
+      if (t.x != null && (r.ok || i === play.nt.throws.length - 1)) marks.push({ x: t.x, y: t.y, color: colOf(P[r.player], r.player), label: r.ok ? '' : '×', old: !r.ok, fresh: i === play.nt.throws.length - 1 });
+      if (r.ok) k++; });
+    drawBoard($('#boBoard'), marks, { onTap: (x, y) => { if (!play.boWait || !play.useCam) ntAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })); } });
+    if (st.done) { s.className = 'state win'; s.textContent = 'Everyone has a number'; }
+    else if (play.boWait) { s.className = 'state pull'; s.textContent = 'Pull the dart out'; }
+    else {
+      const l = st.last, again = l && !l.ok && l.player === st.thrower;
+      const why = again ? (l.reason === 'taken' ? `${l.seg} is taken — ` : l.reason === 'bull' ? 'Bull — ' : 'Missed — ') : '';
+      s.className = 'state go'; s.textContent = `${why}${P[st.thrower].name} to throw${again ? ' again' : ''}${play.useCam ? '' : ' — tap where it landed'}`;
+    }
+    $('#boList').innerHTML = P.map((p, i) => `<li><i class="dot" style="background:${colOf(p, i)}"></i><span>${esc(p.name)}</span><b style="font-weight:400;padding-right:10px">${st.numbers[i] != null ? st.numbers[i] : '—'}</b></li>`).join('');
+    $('#boSkip').textContent = 'Random numbers';
+    $('#boStart').hidden = !st.done; $('#boUndo').disabled = !play.nt.throws.length;
+  }
+  function finishNumThrow(numbers) {
+    const g = Object.assign({}, play.nt.spec, { players: play.nt.players }); if (numbers) g.numbers = numbers.slice();
+    play.nt = null; startMatch(g);
+  }
   function finishBullOff(order) {
     const g = Object.assign({}, play.bo.spec, { players: order.map(i => play.bo.players[i]), bull: play.bo.throws.map(t => ({ player: play.bo.players[t.player].id, dist: t.dist })) });
     play.bo = null; startMatch(g);
   }
 
+  /* Game screens fill the visible height exactly (no scrolling) */
+  function fitPlay() {
+    const r = document.documentElement, top = document.querySelector('header').getBoundingClientRect().bottom;
+    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    r.style.setProperty('--vh', vh + 'px'); r.style.setProperty('--top', Math.max(0, top) + 'px');
+  }
+  ['resize', 'orientationchange'].forEach(ev => window.addEventListener(ev, () => { fitPlay(); setTimeout(fitPlay, 350); }));
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fitPlay);
+
   /* ======================= MATCH ======================= */
   function startMatch(game) {
     game.order = game.players.map((_, i) => i);
-    if (game.type === 'killer') {
+    if (game.type === 'killer' && !game.numbers) {
       const pool = Array.from({ length: 20 }, (_, i) => i + 1).sort(() => Math.random() - .5);
       game.numbers = game.players.map((_, i) => pool[i]);
     }
@@ -398,15 +473,17 @@
   }
   function enterPlay() {
     document.body.classList.add('playing'); keepAwake(true);
-    $('#setup').hidden = play.phase !== 'setup'; $('#bulloff').hidden = play.phase !== 'bulloff'; $('#match').hidden = play.phase !== 'match';
+    $('#setup').hidden = play.phase !== 'setup'; $('#bulloff').hidden = play.phase !== 'bulloff' && play.phase !== 'numthrow'; $('#match').hidden = play.phase !== 'match';
     if (view !== 'play') { view = 'play'; ['history', 'stats', 'camera'].forEach(n => $('#v-' + n).hidden = true); $('#v-play').hidden = false; }
-    $('#mVoice span').textContent = settings.voice ? 'Caller on' : 'Caller off';
+    const vl = settings.voice ? 'Caller on' : 'Caller off';
+    $('#mVoice').setAttribute('aria-label', vl); $('#mVoice').title = vl;
     $('#mVoice use').setAttribute('href', settings.voice ? '#i-volume-high' : '#i-volume-off');
+    fitPlay();
     $('#mCam').hidden = !play.useCam;
     window.scrollTo(0, 0);
   }
   function leavePlay() {
-    play.phase = 'setup'; play.game = null; play.bo = null; play.waiting = false;
+    play.phase = 'setup'; play.game = null; play.bo = null; play.nt = null; play.waiting = false;
     document.body.classList.remove('playing'); keepAwake(false);
     vision.setMode('idle'); if (vision.running && view !== 'camera') vision.stop();
     $('#miniCam').hidden = true; mountVideo($('#camHolder'));
@@ -415,14 +492,15 @@
   }
   function persist() {
     if (play.phase === 'setup') { store.del('current'); return; }
-    store.set('current', { phase: play.phase, game: play.game || null, bo: play.bo, useCam: play.useCam, waiting: play.waiting });
+    store.set('current', { phase: play.phase, game: play.game || null, bo: play.bo, nt: play.nt || null, useCam: play.useCam, waiting: play.waiting });
   }
   async function resume(cur) {
-    play.phase = cur.phase; play.game = cur.game; play.bo = cur.bo; play.waiting = false; play.boWait = false;
+    play.phase = cur.phase; play.game = cur.game; play.bo = cur.bo; play.nt = cur.nt || null; play.waiting = false; play.boWait = false;
     play.useCam = false;
-    if (cur.useCam && settings.cal) { play.useCam = await vision.start(); if (play.useCam) vision.setMode('watch'); }
+    if (cur.useCam && camConfigured()) { play.useCam = await vision.start(); if (play.useCam) vision.setMode('watch'); }
     enterPlay();
-    if (play.phase === 'bulloff') { if (!play.bo.players) { leavePlay(); return; } play.bo.players = play.bo.players; renderBullOff(); }
+    if (play.phase === 'numthrow') { if (!play.nt) { leavePlay(); return; } renderNumThrow(); }
+    else if (play.phase === 'bulloff') { if (!play.bo || !play.bo.players) { leavePlay(); return; } renderBullOff(); }
     else renderMatch();
   }
 
@@ -442,7 +520,10 @@
       if (play.waiting && S.turn.length) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
       persist(); renderMatch(); return;
     }
-    if (play.waiting) return;                // darts from a finished turn are still on the board
+    if (play.waiting) {
+      if (play.useCam) return;               // darts from a finished turn are still on the board
+      play.waiting = false;                  // tapping by hand: the next tap starts the next player's turn
+    }
     const before = S;
     g.darts.push(d); play.fresh = g.darts.length - 1;
     S = O.replay(g);
@@ -450,8 +531,8 @@
     const turnEnded = S.turn.length === 0;
     afterDart(before, S, evs, turnEnded);
     if (turnEnded && !S.over) {
-      if (play.useCam) { play.waiting = true; vision.setMode('removal'); }
-      else announceNext(S);
+      play.waiting = true;                   // keep the visit on screen until the darts are pulled (camera) or the next tap
+      if (play.useCam) vision.setMode('removal'); else announceNext(S);
     }
     if (S.over) finishMatch(S);
     persist(); renderMatch();
@@ -463,7 +544,8 @@
       if (e.type === 'leg') { banner(`${name(e.player)} wins the leg`, `Checkout ${e.checkout} · ${e.darts} darts`); speak(`Game shot, and the leg, ${name(e.player)}`); }
       if (e.type === 'set') { banner(`${name(e.player)} wins the set`, `Checkout ${e.checkout}`); speak(`Game shot, and the set, ${name(e.player)}`); }
       if (e.type === 'killer') { banner(`${name(e.player)} is a killer`); speak(`${name(e.player)} is a killer`); }
-      if (e.type === 'life' && e.by !== e.player) speak(`${name(e.player)} loses a life`);
+      if (e.type === 'life' && e.by !== e.player) speak(`${name(e.player)} loses ${e.n > 1 ? e.n + ' lives' : 'a life'}`);
+      if (e.type === 'progress') speak(String(e.n));
       if (e.type === 'life' && e.by === e.player) { banner(`${name(e.player)} hit their own double`, 'Loses a life', 'bust'); speak('Ouch'); }
       if (e.type === 'out') banner(`${name(e.player)} is out`, '', 'bust');
     });
@@ -547,7 +629,7 @@
       } else {
         big = S.numbers[k];
         const lv = Array.from({ length: g.opts.lives }, (_, j) => `<i class="${j < S.lives[k] ? '' : 'gone'}"></i>`).join('');
-        meta = `<span class="lives" aria-label="${Math.max(0, S.lives[k])} lives">${lv}</span>${S.killer[k] ? '<span class="pill success boxed">Killer</span>' : '<span>Needs D' + S.numbers[k] + '</span>'}`;
+        meta = `<span class="lives" aria-label="${Math.max(0, S.lives[k])} lives">${lv}</span>${S.killer[k] ? '<span class="pill success boxed">Killer</span>' : S.startRule === 'count' ? `<span>Count <b>${S.progress[k]}/${S.need}</b></span>` : '<span>Needs D' + S.numbers[k] + '</span>'}`;
       }
       const meter = g.type === 'atc' ? `<div class="meter"><i style="transform:scaleX(${S.pos[k] / S.seq.length})"></i></div>` : '';
       return `<div class="pc${on ? ' on' : ''}${g.type === 'killer' && S.out[k] ? ' out' : ''}"><div class="nm"><i style="background:${colOf(p, k)}"></i><span title="${esc(p.name)}">${esc(p.name)}</span></div><div class="big">${big}</div><div class="meta">${meta}</div>${meter}</div>`;
@@ -558,13 +640,19 @@
       return `<button class="slot${d ? ' filled' : ''}${play.sel === idx ? ' sel' : ''}${d && idx === play.fresh ? ' new' : ''}" type="button" ${d ? `data-idx="${idx}" aria-label="Dart ${j + 1}: ${O.label(d)}. Tap to change it."` : `aria-label="Dart ${j + 1}: not thrown" disabled`}>${d ? O.label(d) : '–'}</button>`; }).join('');
     const total = T.darts.reduce((a, d) => a + d.value, 0);
     const sumLabel = g.type === 'x01' ? (T.bust ? 'Bust' : total) : (T.darts.length ? total : '–');
-    $('#turn').innerHTML = slots + `<div class="sum"><small>${g.type === 'x01' ? 'Visit' : 'Score'}</small>${sumLabel}</div>`;
+    $('#turn').innerHTML = slots + (g.type === 'x01' ? `<div class="sum"><small>Visit</small>${sumLabel}</div>` : '');
     $$('#turn .slot[data-idx]').forEach(b => b.onclick = () => { const idx = +b.dataset.idx; play.sel = play.sel === idx ? -1 : idx; renderMatch();
       if (play.sel >= 0) toast('Tap the board where that dart landed'); });
 
     const hint = $('#hint');
     if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — tap the board, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
     else if (g.type === 'x01' && S.hint && !play.waiting) hint.innerHTML = `<span>Checkout</span>${S.hint.map(d => `<span class="pill boxed">${O.label(d)}</span>`).join('')}`;
+    else if (g.type === 'killer' && !S.over && !play.waiting) {
+      const c = S.cur, nm = esc(g.players[c].name);
+      if (!S.killer[c]) hint.innerHTML = `<span>${nm} needs</span><span class="pill ok boxed">${S.startRule === 'count' ? S.numbers[c] : 'D' + S.numbers[c]}</span>${S.startRule === 'count' ? `<span>${S.progress[c]} of ${S.need}</span>` : ''}`;
+      else { const pre = S.hitRule === 'any' ? '' : 'D', tg = g.players.map((_, k) => k).filter(k => k !== c && !S.out[k]);
+        hint.innerHTML = `<span>${nm} aims at</span>` + tg.map(k => `<span class="pill boxed" title="${esc(g.players[k].name)}">${pre}${S.numbers[k]}</span>`).join(''); }
+    }
     else if (g.type === 'atc' && !S.over) hint.innerHTML = `<span>${esc(g.players[S.cur].name)} needs</span><span class="pill ok boxed">${S.target === 25 ? 'Bull' : S.target}</span>`;
     else hint.innerHTML = '';
     const sm = $('#selMiss'); if (sm) sm.onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
@@ -574,15 +662,16 @@
     play.fresh = -1;
     renderMatchState(S);
     $('#mUndo').disabled = !g.darts.length || S.over;
-    $('#mMiss').disabled = S.over || play.waiting;
+    $('#mMiss').disabled = S.over || (play.waiting && play.useCam);
+    $('#mTitle').textContent = gameTitle(g) + (g.type === 'x01' && !S.over ? ` · leg ${S.legNo + 1}` : '');
     $('#mNext').disabled = S.over;
-    $('#mNext').textContent = play.waiting ? 'Darts pulled' : 'Next player';
+    $('#mNext').textContent = play.waiting && play.useCam ? 'Darts pulled' : 'Next player';
   }
   function renderMatchState(S) {
     const g = play.game; if (!g) return; S = S || O.replay(g);
     const el = $('#mState'), nm = g.players[S.cur].name;
     if (S.over) { el.className = 'state win'; el.textContent = `${g.players[S.winner].name} wins`; return; }
-    if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : 'Turn over'; return; }
+    if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : `Turn over · tap the board for ${nm}'s first dart`; return; }
     el.className = 'state go';
     if (!play.useCam) { el.textContent = `${nm} to throw — tap where each dart lands`; return; }
     const st = vision.status;
@@ -617,7 +706,7 @@
   let miniOn = false;
   function toggleMiniCam() {
     miniOn = !miniOn; const box = $('#miniCam');
-    box.hidden = !miniOn; $('#mCam span').textContent = miniOn ? 'Hide camera' : 'Show camera';
+    box.hidden = !miniOn; const cl = miniOn ? 'Hide camera' : 'Show camera'; $('#mCam').setAttribute('aria-label', cl); $('#mCam').title = cl;
     $('#mCam use').setAttribute('href', miniOn ? '#i-eye-off' : '#i-eye');
     if (miniOn) {
       box.innerHTML = `<div class="stage${vision.landscape ? '' : ' portrait'}"><svg class="ov" id="miniOv"></svg></div>`;
@@ -631,7 +720,8 @@
   const cam = { pts: null, drag: -1, testing: false, tips: [] };
   function enterCamera() {
     mountVideo($('#stage'));
-    $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize;
+    $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize; renderDartLen();
+    renderSnaps();
     $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake;
     $('#ver').textContent = `Oche ${VERSION} · ` + (ROLE === 'solo' ? 'everything stays on this device' : 'darts and video go directly between your devices');
     $('#camStart').textContent = ROLE === 'board' ? 'Connect to camera' : 'Start camera';
@@ -654,15 +744,16 @@
     ph.hidden = shown; $('#ov').toggleAttribute('hidden', !shown);
     $('#camStart').hidden = running;
     ['#calSave', '#calReset', '#camTest', '#calFind'].forEach(id => $(id).disabled = !running);
-    $('#camTest').disabled = !running || !settings.cal;
+    $('#camTest').disabled = !running || !vision.cal;
     msg.textContent = vision.remote ? (running ? 'Waiting for the camera picture…' : s === 'nocamera' ? 'No camera device with that code is online. Open Oche on the iPhone in camera mode.' : 'Not connected to the camera device')
       : s === 'denied' ? 'Camera access was blocked. Allow it in Settings → Oche (or Safari → Camera), then try again.'
       : s === 'unavailable' || s === 'unsupported' ? 'No camera was found.' : 'The camera is off';
     const note = $('#calNote');
-    if (running && settings.cal && settings.cal.landscape !== vision.landscape) { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The phone is turned differently from when you calibrated. Turn it back, or calibrate again.'; }
-    else if (running && !settings.cal) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Not calibrated yet: place the four points and save.'; }
+    const vc = vision.cal;
+    if (running && vc && vc.landscape !== vision.landscape) { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The phone is turned differently from when you calibrated. Turn it back, or calibrate again.'; }
+    else if (running && !vc) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Not calibrated yet: place the four points and save.'; }
     else if (running && s === 'moved') { note.hidden = false; note.className = 'notice warn'; note.querySelector('span').textContent = 'The camera moved more than auto-align can fix. Place the points again and save.'; }
-    else if (running && !settings.cal.ref && !settings.cal.hasRef) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Save the calibration again (with the board empty) to turn on auto-align.'; }
+    else if (running && !vc.ref && !vc.hasRef) { note.hidden = false; note.className = 'notice ok'; note.querySelector('span').textContent = 'Save the calibration again (with the board empty) to turn on auto-align.'; }
     else note.hidden = true;
   }
   $('#camStart').onclick = async () => { const b = $('#camStart'), label = b.textContent; b.disabled = true; b.textContent = vision.remote ? 'Connecting…' : 'Starting…';
@@ -671,8 +762,8 @@
     if (ok) { camReady(); if (host) host.hello(); } else renderStageMsg(); };
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
-    const have = settings.cal && settings.cal.landscape === vision.landscape;
-    cam.pts = have ? settings.cal.pts.map(p => p.slice()) : defaultPts();
+    const vc = vision.cal, have = vc && vc.landscape === vision.landscape;
+    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts();
     renderStageMsg(); drawOverlay();
     if (!have) setTimeout(() => findBoard(true), 900);   // first time: try to place the points automatically
   }
@@ -684,7 +775,7 @@
   function drawOverlay(svg, handles) {
     svg = svg || $('#ov'); if (handles === undefined) handles = svg.id === 'ov';
     const w = vision.video.videoWidth, h = vision.video.videoHeight; if (!w) return;
-    const pts = handles ? cam.pts : settings.cal && settings.cal.pts; if (!pts) { svg.innerHTML = ''; return; }
+    const pts = handles ? cam.pts : vision.cal && vision.cal.pts; if (!pts) { svg.innerHTML = ''; return; }
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     const px = pts.map(([u, v]) => [u * w, v * h]);
     const Hib = O.homography(px, O.CAL_TARGETS), Hbi = Hib && O.invert(Hib);
@@ -759,7 +850,7 @@
       const b = $('#calSave'); b.disabled = true;
       const cal = await vision.saveCal(cam.pts.map(p => p.slice())); b.disabled = false;
       if (!cal) { toast('No answer from the camera device — try again'); return; }
-      settings.cal = cal; saveSettings(); renderStageMsg();
+      renderStageMsg();
       toast(cal.hasRef ? 'Calibration saved on the camera — auto-align is on' : 'Calibration saved on the camera'); return;
     }
     const prev = settings.cal;
@@ -785,19 +876,38 @@
   function renderReadout() {
     const r = $('#readout');
     if (!cam.testing) { r.innerHTML = ''; return; }
-    r.innerHTML = `<div id="diag" class="faint" style="width:100%;font-size:12px;line-height:1.5;margin-bottom:4px">Starting…</div>` + (cam.tips.length ? cam.tips.map(t => `<span class="pill success boxed">${O.label(t)}</span>`).join('') + `<span class="faint boxed" style="font-size:12px;height:24px">Pull the darts to clear</span>`
+    r.innerHTML = `<div id="diag" class="faint" style="width:100%;font-size:12px;line-height:1.5;margin-bottom:4px">Starting…</div>` + (cam.tips.length ? cam.tips.map(t => `<span class="pill success boxed">${O.label(t)}</span>`).join('') + `<span class="faint boxed" style="font-size:12px;height:24px">${cam.tips.length >= 3 ? 'Pull the darts to clear' : 'Throw again, or pull the darts to clear'}</span>`
       : `<span class="pill ok boxed">Watching</span><span class="faint boxed" style="font-size:12px;height:24px">Throw a dart</span>`);
-    if (cam.tips.length) vision.setMode('removal');
+    if (cam.tips.length >= 3) vision.setMode('removal');   // like a real turn: up to three darts, then pull them
   }
   $('#sens').oninput = e => { settings.thr = 60 - +e.target.value; vision.thr = settings.thr; saveSettings(); };
+  // dart length, learned on the device that runs the camera
+  function renderDartLen() {
+    const el = $('#dartLenVal'), help = $('#dartLenHelp'), btn = $('#dartLenReset'); if (!el) return;
+    if (vision.remote) { el.textContent = ''; btn.hidden = true; help.textContent = 'Learned on the camera device from your throws.'; return; }
+    const L = (settings.lenSamples || []).slice().sort((a, b) => a - b), n = L.length;
+    el.textContent = n >= 5 ? `· ${L[n >> 1]} mm` : `· learning (${n} of 5 darts)`;
+  }
+  vision.on('len', samples => { settings.lenSamples = samples.slice(); saveSettings(); if (view === 'camera') renderDartLen(); });
+  $('#dartLenReset').onclick = () => { const prev = settings.lenSamples; settings.lenSamples = []; vision.lenSamples = []; saveSettings(); renderDartLen();
+    toast('Dart length reset — it is learned again from the next throws', () => { settings.lenSamples = prev; vision.lenSamples = prev.slice(); saveSettings(); renderDartLen(); }); };
+  // detection snapshots
+  const HOW = { seen: 'seen', traced: 'traced', model: 'from flight', fused: '2 cameras' };
+  let snaps = [];
+  vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
+  function renderSnaps() {
+    const box = $('#snapBox'); box.hidden = !snaps.length;
+    $('#snaps').innerHTML = snaps.map(sn => `<figure class="snap"><img src="${sn.url}" alt="Detected ${esc(sn.label)}"><figcaption><b>${esc(sn.label)}</b><span>${HOW[sn.how] || esc(sn.how)}${vision.count > 1 && sn.cam ? ' · cam ' + sn.cam : ''}</span></figcaption></figure>`).join('');
+  }
   $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
   $('#rebase').onclick = () => {
     vision.rebase();
-    if (!vision.remote && settings.cal && vision.running && vision.calOk()) { const ref = vision.captureRef(); if (ref) { settings.cal.ref = ref; vision.cal.ref = ref; saveSettings(); } }
+    const lv = vision.local || (vision.remote ? null : vision);
+    if (lv && settings.cal && lv.running && lv.calOk()) { const ref = lv.captureRef(); if (ref) { settings.cal.ref = ref; lv.cal.ref = ref; saveSettings(); } }
     toast('Empty board re-taken');
   };
   vision.on('realigned', r => {
-    settings.cal = r.cal; saveSettings();
+    if (r.local !== false) { settings.cal = r.cal; saveSettings(); }
     toast(r.auto ? 'Camera moved — board found again' : `Camera moved — re-aligned (${nf1.format(r.shift)} px)`);
     if (view === 'camera') { cam.pts = r.cal.pts.map(p => p.slice()); drawOverlay(); }
     const mo = $('#miniOv'); if (mo && miniOn) drawOverlay(mo, false);
@@ -817,7 +927,6 @@
       $('#roleDD').appendChild(dropdown(ROLE_OPTS, ROLE, v => { if (v === ROLE) return; settings.role = v; saveSettings(); location.reload(); }));
     }
     const body = $('#roleBody');
-    if (ROLE === 'solo') { body.innerHTML = `<p class="rolehelp">This device films the board and keeps score. To keep the phone still in its holder and score on an iPad, set the phone to <b>Camera only</b> and the iPad to <b>Scoreboard only</b>.</p>`; return; }
     if (ROLE === 'camera') {
       const st = host ? host.state : 'off';
       body.innerHTML = `<div class="faint" style="font-size:13px">Type this code on the scoreboard</div><div class="code" aria-label="Camera code">${esc(settings.camCode)}</div>
@@ -828,19 +937,53 @@
       $('#newCode').onclick = () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); };
       return;
     }
-    const st = vision.running ? 'connected' : vision.status === 'linking' ? 'linking' : vision.status === 'nocamera' ? 'nocamera' : 'offline';
-    const txt = { connected: `Connected to camera ${settings.linkCode}`, linking: 'Connecting…', nocamera: 'No camera with that code is online', offline: settings.linkCode ? 'Not connected' : 'Enter the code shown on the camera device' }[st];
-    if (!$('#codeForm')) {
-      body.innerHTML = `<form class="codein" id="codeForm" autocomplete="off"><label class="input"><input id="codeIn" maxlength="6" autocapitalize="characters" spellcheck="false" placeholder="ABC123" aria-label="Camera code" value="${esc(settings.linkCode || '')}"></label><button class="btn primary" type="submit">Connect</button></form>
-        <div class="linkstate" id="linkState"></div>`;
-      $('#codeForm').onsubmit = async e => { e.preventDefault();
-        const code = LINK.cleanCode($('#codeIn').value); $('#codeIn').value = code;
-        if (code.length !== 6) { toast('The code has 6 letters and numbers'); return; }
-        settings.linkCode = code; saveSettings(); vision.setCode(code);
-        const ok = await vision.start(); if (ok) { vision.setVideo(true); toast('Connected to the camera'); } renderRoleCard(); renderSetupCam(); };
+    // Camera codes: scoreboard = camera 1 (needed) + camera 2 (optional); scoreboard and camera = an optional second camera
+    const slots = ROLE === 'board' ? [{ key: 'linkCode', label: 'Camera 1', src: vision.src[0] }, { key: 'linkCode2', label: 'Camera 2 (optional)', src: vision.src[1] }]
+      : [{ key: 'linkCode2', label: 'Second camera (optional)', src: vision.src[1] }];
+    if (!body.dataset.slots) {
+      body.dataset.slots = '1';
+      body.innerHTML = (ROLE === 'solo' ? `<p class="rolehelp" style="margin:0 0 12px">This device films the board and keeps score. Add a second phone as an extra camera from the other side for better accuracy, or set this device to <b>Scoreboard only</b> and use phones as cameras.</p>` : '')
+        + slots.map((sl, i) => `<div class="faint" style="font-size:13px;margin-top:${i ? 20 : 4}px">${sl.label}</div>
+          <form class="codein" data-slot="${i}" autocomplete="off" style="margin-top:8px"><label class="input"><input maxlength="6" autocapitalize="characters" spellcheck="false" placeholder="ABC123" aria-label="${sl.label} code" value="${esc(settings[sl.key] || '')}"></label><button class="btn primary" type="submit">Connect</button>${settings[sl.key] && sl.key === 'linkCode2' ? '<button class="btn ghost" type="button" data-rm="1">Remove</button>' : ''}</form>
+          <div class="linkstate" data-ls="${i}"></div>`).join('')
+        + `<p class="rolehelp" style="margin-top:16px">Type the code shown on each camera phone (Camera tab → Camera only). With two cameras, put them on opposite sides of the board.</p>`;
+      $$('form[data-slot]', body).forEach(f => {
+        const sl = slots[+f.dataset.slot];
+        f.onsubmit = async e => { e.preventDefault();
+          const inp = f.querySelector('input'), code = LINK.cleanCode(inp.value); inp.value = code;
+          if (code.length !== 6) { toast('The code has 6 letters and numbers'); return; }
+          if (code === settings[sl.key === 'linkCode' ? 'linkCode2' : 'linkCode']) { toast('That code is already used for the other camera'); return; }
+          const isNew = !sl.src; settings[sl.key] = code; saveSettings();
+          if (isNew) { location.reload(); return; }          // a new camera joins: restart the app with it
+          sl.src.setCode(code); const ok = await sl.src.start();
+          if (ok) { if (vision.src[vision.ai] === sl.src) vision.setVideo(true); toast('Connected to the camera'); }
+          renderRoleCard(); renderSetupCam(); };
+        const rm = f.querySelector('[data-rm]'); if (rm) rm.onclick = () => { settings[sl.key] = null; saveSettings(); location.reload(); };
+      });
     }
-    const ls = $('#linkState'); ls.dataset.s = st; ls.textContent = txt;
+    slots.forEach((sl, i) => {
+      const ls = $(`[data-ls="${i}"]`, body); if (!ls) return;
+      const v = sl.src, code = settings[sl.key];
+      const st = !code ? 'none' : v && v.running ? 'connected' : v && v.status === 'linking' ? 'linking' : v && v.status === 'nocamera' ? 'nocamera' : 'offline';
+      ls.dataset.s = st;
+      ls.textContent = { none: sl.key === 'linkCode' ? 'Enter the code shown on the camera phone' : 'Not used', connected: `Connected to ${code}`, linking: 'Connecting…', nocamera: 'No camera with that code is online', offline: 'Not connected' }[st];
+    });
+    renderCamPick();
   }
+  // Which camera the Camera tab shows and calibrates
+  function renderCamPick() {
+    const box = $('#camPick'); if (!box) return;
+    if (ROLE === 'camera' || vision.count < 2) { box.hidden = true; return; }
+    box.hidden = false; box.dataset.on = String(vision.ai);
+    $$('button', box).forEach((b, i) => b.setAttribute('aria-pressed', String(i === vision.ai)));
+  }
+  $$('#camPick button').forEach((b, i) => b.addEventListener('click', () => {
+    if (i === vision.ai || i >= vision.count) return;
+    if (cam.testing) stopTest();
+    if (vision.remote) vision.setVideo(false);
+    mountVideo($('#camHolder'));
+    vision.setActive(i); renderCamPick(); enterCamera();
+  }));
   function renderDim() { const d = $('#dim'); if (d.hidden) return; $('#dimState').textContent = (host ? HOST_STATE[host.state] : '') + ' · ' + (PILL[vision.status] || vision.status); }
   $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
 
@@ -957,7 +1100,8 @@
     vision.start().then(ok => { if (ok) { camReady(); host.hello(); keepAwake(true); } else renderStageMsg(); });
   } else {
     showView('play');
-    if (ROLE === 'board' && settings.linkCode) vision.start().then(() => { renderRoleCard(); renderSetupCam(); });
+    // connect to cameras on other devices straight away (a local camera only starts when a game or the Camera tab needs it)
+    sources.forEach(v => { if (v.remote && v.code) v.start().then(() => { renderRoleCard(); renderSetupCam(); }); });
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   window.__oche = { play, vision, settings, O };   // for debugging

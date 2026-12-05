@@ -13,7 +13,7 @@
     on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
     emit(ev, d) { (this.listeners[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error(e); } }); }
   }
-  const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img });
+  const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img, how: d.how, cam: d.cam });
   const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref } : null;
 
   /* ---------- Camera side (iPhone): runs the detector, takes orders from the scoreboard ---------- */
@@ -23,6 +23,7 @@
       vision.on('status', s => this.send({ t: 'status', s }));
       vision.on('darts', ds => this.send({ t: 'darts', darts: ds.map(slimDart) }));
       vision.on('cleared', () => this.send({ t: 'cleared' }));
+      vision.on('snap', sn => this.send({ t: 'snap', s: sn }));
       vision.on('realigned', r => this.send({ t: 'realigned', cal: slimCal(r.cal), auto: !!r.auto, shift: r.shift || 0 }));
       let dT = 0;
       vision.on('diag', d => { if (!this.diagOn) return; const now = Date.now(); if (now - dT < 300) return; dT = now;
@@ -144,6 +145,7 @@
         case 'realigned': this.cal = m.cal; this.emit('cal', m.cal); this.emit('realigned', { cal: m.cal, auto: m.auto, shift: m.shift }); break;
         case 'cal': this.cal = m.cal; this.emit('cal', m.cal); break;
         case 'diag': this.emit('diag', m.d); break;
+        case 'snap': if (m.s && typeof m.s.url === 'string' && m.s.url.startsWith('data:image/jpeg')) this.emit('snap', m.s); break;
       }
     }
     /* Vision-like API used by the app */
@@ -160,6 +162,92 @@
     setDiag(on) { this.wantDiag = on; this.send({ t: 'diag', on }); }
   }
 
-  const api = { CameraHost, RemoteVision, newCode, cleanCode, peerId };
+
+  /* ---------- Several cameras as one ----------
+     Each camera's estimate is good across its line of sight and weak along it (a point seen a little above the board
+     lands further from that camera). Two cameras from different sides therefore complement each other: each report
+     gets a 2D uncertainty stretched along its line of sight, and the darts are combined by weighted least squares.
+     If only one camera reports a dart (the other's view is blocked), that report is used alone after a short wait. */
+  const SIG_ACROSS = 3, SIG_ALONG = { seen: 8, traced: 7, model: 16 };
+  function fuseDarts(list) {
+    if (list.length === 1) return list[0];
+    let a = 0, b = 0, c = 0, rx = 0, ry = 0;
+    for (const d of list) {
+      let ux = 0, uy = 0;
+      if (d.cam) { ux = d.x - d.cam[0]; uy = d.y - d.cam[1]; const l = Math.hypot(ux, uy) || 1; ux /= l; uy /= l; }
+      const wc = 1 / SIG_ACROSS ** 2, wa = d.cam ? 1 / (SIG_ALONG[d.how] || 9) ** 2 : wc;
+      // information matrix: wc * (I - u u^T) + wa * u u^T
+      const m11 = wc + (wa - wc) * ux * ux, m12 = (wa - wc) * ux * uy, m22 = wc + (wa - wc) * uy * uy;
+      a += m11; b += m12; c += m22; rx += m11 * d.x + m12 * d.y; ry += m12 * d.x + m22 * d.y;
+    }
+    const det = a * c - b * b; if (Math.abs(det) < 1e-12) return list[0];
+    const x = (c * rx - b * ry) / det, y = (a * ry - b * rx) / det;
+    const O = root.Oche;
+    return Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', how: 'fused', img: list[0].img, from: list.map(d => [d.x, d.y]) });
+  }
+
+  class Fusion extends Emitter {
+    constructor(sources) {
+      super(); this.src = sources; this.ai = 0; this.pending = []; this.seq = sources.map(() => 0); this.clearedBy = new Set(); this.mode = 'idle';
+      sources.forEach((v, i) => {
+        v.on('status', s => { if (i === this.ai) this.emit('status', s); else this.emit('status2', { i, s }); });
+        v.on('darts', ds => this.onDarts(i, ds));
+        v.on('cleared', () => this.onCleared(i));
+        v.on('realigned', r => this.emit('realigned', Object.assign({ src: i, local: !v.remote }, r)));
+        v.on('cal', cal => { if (i === this.ai) this.emit('cal', cal); });
+        v.on('link', on => this.emit('link', { i, on }));
+        v.on('video', on => { if (i === this.ai) this.emit('video', on); });
+        v.on('diag', d => { if (i === this.ai) this.emit('diag', d); });
+        v.on('snap', sn => this.emit('snap', Object.assign({ cam: i + 1 }, sn)));
+        v.on('len', l => this.emit('len', l));
+      });
+    }
+    get count() { return this.src.length; }
+    get act() { return this.src[this.ai]; }
+    get local() { return this.src.find(v => !v.remote) || null; }
+    setActive(i) { if (i >= 0 && i < this.src.length) this.ai = i; }
+    // camera-specific things go to the selected camera
+    get video() { return this.act.video; } get remote() { return !!this.act.remote; } get cal() { return this.act.cal; }
+    get landscape() { return this.act.landscape; } get last() { return this.act.last; } get status() { return this.act.status; }
+    get running() { return this.act.running; } get anyRunning() { return this.src.some(v => v.running); }
+    get runningCount() { return this.src.filter(v => v.running).length; }
+    get stream() { return this.act.stream; } get snaps() { return this.act.snaps; }
+    calOk() { return this.act.calOk(); } captureRef() { return this.act.captureRef(); } autoFind() { return this.act.autoFind(); }
+    saveCal(pts) { return this.act.saveCal(pts); } setVideo(on) { if (this.act.setVideo) this.act.setVideo(on); } setDiag(on) { if (this.act.setDiag) this.act.setDiag(on); }
+    setCalibration(cal) { const l = this.local; if (l) l.setCalibration(cal); }
+    // the game drives all cameras together
+    async start() { const r = await Promise.all(this.src.map(v => Promise.resolve(v.start()).catch(() => false))); return r.some(Boolean); }
+    stop() { this.src.forEach(v => v.stop()); }
+    setMode(m) {
+      if (m !== 'removal') { this.flush(); this.seq = this.src.map(() => 0); }
+      this.clearedBy.clear(); clearTimeout(this.clearT); this.mode = m; this.src.forEach(v => v.setMode(m));
+    }
+    rebase() { this.src.forEach(v => v.rebase()); }
+    set thr(x) { this.src.forEach(v => { v.thr = x; }); } get thr() { return this.act.thr; }
+    set minFrac(x) { this.src.forEach(v => { v.minFrac = x; }); } get minFrac() { return this.act.minFrac; }
+    set lenSamples(x) { const l = this.local; if (l) l.lenSamples = x; } get lenSamples() { const l = this.local; return l ? l.lenSamples : []; }
+    watching() { return this.src.filter(v => v.running && v.calOk()).length; }
+    onDarts(i, ds) {
+      if (this.watching() <= 1) { this.emit('darts', ds); return; }
+      for (const d of ds) {
+        const k = ++this.seq[i];
+        // the same dart seen by another camera: same place in the turn and close by on the board
+        const m = this.pending.find(p => p.i !== i && p.k === k && Math.hypot(p.d.x - d.x, p.d.y - d.y) < 80)
+          || this.pending.find(p => p.i !== i && Math.hypot(p.d.x - d.x, p.d.y - d.y) < 35);
+        if (m) { clearTimeout(m.t); this.pending.splice(this.pending.indexOf(m), 1); this.emit('darts', [fuseDarts([m.d, d])]); }
+        else { const p = { i, k, d }; p.t = setTimeout(() => { const j = this.pending.indexOf(p); if (j >= 0) { this.pending.splice(j, 1); this.emit('darts', [d]); } }, 1500); this.pending.push(p); }
+      }
+    }
+    flush() { const p = this.pending; this.pending = []; p.forEach(x => { clearTimeout(x.t); this.emit('darts', [x.d]); }); }
+    onCleared(i) {
+      const n = this.watching();
+      if (n <= 1) { this.emit('cleared'); return; }
+      this.clearedBy.add(i);
+      const fire = () => { clearTimeout(this.clearT); this.clearedBy.clear(); this.flush(); this.seq = this.src.map(() => 0); this.mode = 'watch'; this.src.forEach(v => v.setMode('watch')); this.emit('cleared'); };
+      if (this.clearedBy.size >= n) fire(); else { clearTimeout(this.clearT); this.clearT = setTimeout(fire, 2500); }
+    }
+  }
+
+  const api = { CameraHost, RemoteVision, Fusion, fuseDarts, newCode, cleanCode, peerId };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheLink = api;
 })(typeof window !== 'undefined' ? window : this);
