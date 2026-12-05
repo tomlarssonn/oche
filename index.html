@@ -633,7 +633,7 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .linkstate[data-s="waiting"]::before,.linkstate[data-s="linking"]::before,.linkstate[data-s="connecting"]::before{background:var(--sky)}
 .linkstate[data-s="offline"]::before,.linkstate[data-s="nocamera"]::before,.linkstate[data-s="taken"]::before{background:var(--ember)}
 .linkstate[data-s="nolib"]::before{background:var(--coral)}
-.rolehelp{font-size:13px;color:var(--faint);line-height:1.5;margin:16px 0 0;max-width:52ch}
+.card .rolehelp{font-size:13px;color:var(--faint);line-height:1.5;margin:16px 0 0;max-width:52ch}   /* beats the starter's .card p{margin:0} */
 .opt.stackopt{flex-direction:column;align-items:stretch;gap:12px}
 .opt.stackopt .dd{width:100%}
 .snaps{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
@@ -641,6 +641,16 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .snap img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
 .snap figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;height:36px;padding:0 12px;font-size:13px;background:var(--chip);color:var(--muted);line-height:1}
 .snap figcaption b{font-weight:500;color:var(--text)}
+.keys-show{display:flex;align-items:center;min-height:56px;padding:0 16px;margin:0 0 16px;border-radius:12px;background:var(--chip);border:1px solid var(--accent);font-size:24px;letter-spacing:.02em;overflow:hidden;white-space:nowrap}
+.keys-show.code{letter-spacing:.25em}
+.keys-show .caret{display:inline-block;width:2px;height:1.1em;background:var(--sky);margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.keys{display:flex;flex-direction:column;gap:6px;-webkit-user-select:none;user-select:none}
+.keys .kr{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:5px}
+.keys button{appearance:none;border:1px solid var(--line);background:var(--chip);color:var(--text);font:inherit;font-size:17px;height:46px;border-radius:9px;display:flex;align-items:center;justify-content:center;line-height:1;padding:0;touch-action:manipulation;cursor:pointer}
+.keys button:active{background:var(--line-strong)}
+.keys button.w2{grid-column:span 2}.keys button.w3{grid-column:span 3}.keys button.w5{grid-column:span 5}
+.keys button.go{background:var(--sky);color:var(--ink);border-color:transparent;font-weight:500}
 .dim{position:fixed;inset:0;z-index:90;background:#000;display:flex;align-items:center;justify-content:center;text-align:center;color:#6a6a6a}
 .dim div{display:flex;flex-direction:column;gap:8px;font-size:14px}
 .dim b{font-weight:400;font-size:18px;color:#8a8a8a}
@@ -898,6 +908,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
           <div class="opt"><div>Caller<small>Reads scores out loud</small></div><input type="checkbox" class="tgl" id="setVoice" aria-label="Caller"></div>
           <div class="opt stackopt"><div>Caller voice<small>On iPhone and iPad the best match is “Arthur”: download it for free in Settings → Accessibility → Spoken Content → Voices → English → Arthur (Enhanced). “Daniel” is built in.</small></div><div class="row" style="flex-wrap:nowrap"><div id="voicePick" style="flex:1;min-width:0"></div><button class="btn ghost" type="button" id="voiceTest" style="height:42px">Test</button></div></div>
           <div class="opt"><div>Keep the screen on<small>During games</small></div><input type="checkbox" class="tgl" id="setAwake" aria-label="Keep the screen on"></div>
+          <div class="opt"><div>Always use Oche's own keyboard<small>For names and codes. Turns on by itself when the iPhone keyboard does not open in the Home Screen app.</small></div><input type="checkbox" class="tgl" id="setKeys" aria-label="Always use Oche's own keyboard"></div>
           <div class="opt"><div>Back up data<small>Save players, games and calibration as a file</small></div><button class="btn ghost sm" id="exportBtn" type="button"><svg class="i"><use href="#i-download"/></svg>Export</button></div>
           <div class="opt"><div>Restore a backup<small>Replaces what is on this phone</small></div><label class="btn ghost sm" style="margin:0;color:var(--text)"><svg class="i"><use href="#i-upload"/></svg>Import<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>
           <div class="opt"><div>Delete all data<small>Players, history and calibration</small></div><button class="btn danger sm" id="wipeBtn" type="button">Delete</button></div>

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.9.6';
+  const VERSION = '0.9.8';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -98,11 +98,12 @@
   const scrim = $('#scrim'), sheet = $('#sheet');
   let sheetReturn = null;
   function openSheet(html, bind) {
-    sheetReturn = document.activeElement; sheet.innerHTML = html; scrim.classList.add('on');
+    sheetReturn = document.activeElement; sheet.innerHTML = html; scrim.classList.add('on'); scrim.dataset.opened = Date.now();
     bind && bind(sheet); const f = sheet.querySelector('button'); f && f.focus({ preventScroll: true });
   }
   function closeSheet() { scrim.classList.remove('on'); if (sheetReturn && sheetReturn.focus) sheetReturn.focus({ preventScroll: true }); }
-  scrim.addEventListener('click', e => { if (e.target === scrim && !scrim.dataset.lock) closeSheet(); });
+  // ignore the tail of the tap that opened the sheet (it would otherwise land on the backdrop and close it)
+  scrim.addEventListener('click', e => { if (e.target === scrim && !scrim.dataset.lock && Date.now() - (+scrim.dataset.opened || 0) > 450) closeSheet(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && scrim.classList.contains('on') && !scrim.dataset.lock) closeSheet(); });
 
   /* Caller: a British male voice, a little slower and deeper, like a darts MC.
@@ -342,13 +343,7 @@
     $('#pcount').textContent = picked.length ? `${picked.length} playing` : '';
   }
   $('#editRoster').addEventListener('click', () => { rosterEdit = !rosterEdit; renderPlayers(); });
-  // Safety net: if a tap on the name box does not bring up the keyboard, ask in a pop-up instead
-  $('#addForm .input').addEventListener('click', () => {
-    setTimeout(() => {
-      if (document.activeElement === $('#newName')) return;
-      const n = window.prompt('Player name'); if (n && n.trim()) { $('#newName').value = n; $('#addForm').requestSubmit ? $('#addForm').requestSubmit() : $('#addForm').dispatchEvent(new Event('submit', { cancelable: true })); }
-    }, 400);
-  });
+
   $('#addForm').addEventListener('submit', e => {
     e.preventDefault();
     const inp = $('#newName'), name = inp.value.trim().replace(/\s+/g, ' ');
@@ -766,7 +761,7 @@
     mountVideo($('#stage'));
     $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize; renderDartLen();
     renderSnaps(); renderVoicePick();
-    $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake;
+    $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake; $('#setKeys').checked = !!settings.ownKeys;
     $('#ver').textContent = `Oche ${VERSION} · ` + (ROLE === 'solo' ? 'everything stays on this device' : 'darts and video go directly between your devices');
     $('#camStart').textContent = ROLE === 'board' ? 'Connect to camera' : 'Start camera';
     renderRoleCard();
@@ -967,6 +962,7 @@
   $('#voiceTest').onclick = () => { const was = settings.voice; settings.voice = true; speak('One hundred... and eighty!', { rate: 0.78, pitch: 0.85 }); settings.voice = was; };
   $('#setVoice').onchange = e => { settings.voice = e.target.checked; saveSettings(); if (settings.voice) speak('Caller on'); };
   $('#setAwake').onchange = e => { settings.awake = e.target.checked; saveSettings(); };
+  $('#setKeys').onchange = e => { settings.ownKeys = e.target.checked; saveSettings(); };
 
   /* ---------- device role card ---------- */
   const ROLE_OPTS = [{ v: 'solo', t: 'Scoreboard and camera' }, { v: 'board', t: 'Scoreboard only' }, { v: 'camera', t: 'Camera only' }];
@@ -1012,6 +1008,7 @@
           if (ok) { if (vision.src[vision.ai] === sl.src) vision.setVideo(true); toast('Connected to the camera'); }
           renderRoleCard(); renderSetupCam(); };
         const rm = f.querySelector('[data-rm]'); if (rm) rm.onclick = () => { settings[sl.key] = null; saveSettings(); location.reload(); };
+        keysFor(f.querySelector('input'), { title: sl.label + ' code', max: 6, code: true, submit: () => f.requestSubmit ? f.requestSubmit() : f.dispatchEvent(new Event('submit', { cancelable: true })) });
       });
     }
     slots.forEach((sl, i) => {
@@ -1143,6 +1140,54 @@
     };
     draw(); const ro = new ResizeObserver(draw); ro.observe(host);
   }
+
+  /* ---------- Oche's own keyboard ----------
+     iOS Home Screen web apps sometimes select a text field but never show the keyboard (an iOS bug).
+     Oche then offers its own keys for names and camera codes. */
+  const STANDALONE = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  function openKeys(o) {
+    // o: { title, value, max, code (A-Z0-9 only, upper case), done(value) }
+    let val = (o.value || '').slice(0, o.max || 24), caps = !val;
+    const rows = o.code ? ['1234567890', 'QWERTYUP', 'ASDFGHJKM', 'ZXCVBN'] : ['1234567890', 'qwertyuiopå', 'asdfghjklöä', 'zxcvbnm'];
+    const keyHtml = (ch) => `<button type="button" data-k="${ch}">${o.code ? ch : ch.toUpperCase()}</button>`;
+    const html = `<h3 id="sheetTitle">${esc(o.title)}</h3><div class="keys-show${o.code ? ' code' : ''}" id="kShow"></div>
+      <div class="keys">${rows.map(r => `<div class="kr">${[...r].map(keyHtml).join('')}</div>`).join('')}
+      <div class="kr">${o.code ? '' : '<button type="button" class="w5" data-k=" ">Space</button>'}<button type="button" class="w3" data-k="del" aria-label="Delete">⌫</button><button type="button" class="w3 go" data-k="ok">Done</button></div></div>`;
+    openSheet(html, sh => {
+      const show = () => { $('#kShow', sh).innerHTML = esc(val) + '<span class="caret"></span>'; };
+      show();
+      sh.querySelectorAll('.keys button').forEach(b => b.addEventListener('click', () => {
+        const k = b.dataset.k;
+        if (k === 'ok') { closeSheet(); o.done(val.trim()); return; }
+        if (k === 'del') val = val.slice(0, -1);
+        else if (val.length < (o.max || 24)) {
+          let ch = o.code ? k.toUpperCase() : k;
+          if (!o.code && (val === '' || val.endsWith(' '))) ch = ch.toUpperCase();   // names: capital at the start of each word
+          if (!(k === ' ' && (val === '' || val.endsWith(' ')))) val += ch;
+        }
+        show();
+      }));
+    });
+    void caps;
+  }
+  // Hook a text field: use Oche's keys when chosen, or when the iPhone keyboard did not appear
+  function keysFor(inp, o) {
+    const use = () => { inp.blur(); openKeys(Object.assign({ value: inp.value, done: v => { inp.value = v; o.submit(v); } }, o)); };
+    inp.addEventListener('pointerdown', e => { if (settings.ownKeys) { e.preventDefault(); use(); } });
+    inp.addEventListener('focus', () => {
+      if (settings.ownKeys) { use(); return; }
+      if (!STANDALONE) return;
+      const h0 = window.innerHeight;
+      setTimeout(() => {
+        const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        if (document.activeElement === inp && vh > h0 * 0.82) {      // no keyboard came up
+          settings.ownKeys = true; saveSettings(); use();
+          toast("The iPhone keyboard didn't open, so Oche's own keys are on (Camera tab to change)");
+        }
+      }, 700);
+    });
+  }
+  keysFor($('#newName'), { title: 'Player name', max: 24, submit: () => { const f = $('#addForm'); f.requestSubmit ? f.requestSubmit() : f.dispatchEvent(new Event('submit', { cancelable: true })); } });
 
   /* ---------- updates: a Home Screen app keeps its own copy, so check GitHub for a newer one ---------- */
   async function hardUpdate() {
