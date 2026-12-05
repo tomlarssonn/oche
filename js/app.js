@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.9.9';
+  const VERSION = '0.10.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,7 +26,7 @@
     set(k, v) { try { localStorage.setItem('oche.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this phone (storage full?)'); return false; } },
     del(k) { try { localStorage.removeItem('oche.' + k); } catch (e) { } }
   };
-  let settings = Object.assign({ cal: null, lenSamples: [], thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
+  let settings = Object.assign({ cal: null, lenSamples: [], pointSamples: [], thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
     opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true, start: 'double', hit: 'd', numbers: 'throw' },
     bull: true, useCam: false }, store.get('settings', {}));
   if (settings.opts && !settings.opts.hit) { settings.opts.hit = settings.opts.trebles ? 'dt' : 'd'; settings.opts.start = settings.opts.start || 'double'; settings.opts.numbers = settings.opts.numbers || 'throw'; }
@@ -199,7 +199,7 @@
   else { sources.push(new V.Vision()); if (ROLE === 'solo' && settings.linkCode2) sources.push(new LINK.RemoteVision(settings.linkCode2, peerOpts)); }
   const vision = ROLE === 'camera' ? sources[0] : new LINK.Fusion(sources);
   const camConfigured = () => ROLE === 'board' ? !!settings.linkCode : !!settings.cal || !!settings.linkCode2;
-  vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000; vision.lenSamples = (settings.lenSamples || []).slice();
+  vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000; vision.lenSamples = (settings.lenSamples || []).slice(); vision.pointSamples = (settings.pointSamples || []).slice();
   if (settings.cal) vision.setCalibration(settings.cal);
   let host = null;
   if (ROLE === 'camera') {
@@ -925,13 +925,15 @@
     const el = $('#dartLenVal'), help = $('#dartLenHelp'), btn = $('#dartLenReset'); if (!el) return;
     if (vision.remote) { el.textContent = ''; btn.hidden = true; help.textContent = 'Learned on the camera device from your throws.'; return; }
     const L = (settings.lenSamples || []).slice().sort((a, b) => a - b), n = L.length;
-    el.textContent = n >= 5 ? `· ${L[n >> 1]} mm` : `· learning (${n} of 5 darts)`;
+    const P = (settings.pointSamples || []).slice().sort((a, b) => a - b), m = P.length;
+    el.textContent = (n >= 5 ? `· ${L[n >> 1]} mm` : `· learning (${n} of 5 darts)`) + (m >= 3 ? ` · point ${P[m >> 1]} mm` : '');
   }
+  vision.on('point', samples => { settings.pointSamples = samples.slice(); saveSettings(); if (view === 'camera') renderDartLen(); });
   vision.on('len', samples => { settings.lenSamples = samples.slice(); saveSettings(); if (view === 'camera') renderDartLen(); });
-  $('#dartLenReset').onclick = () => { const prev = settings.lenSamples; settings.lenSamples = []; vision.lenSamples = []; saveSettings(); renderDartLen();
-    toast('Dart length reset — it is learned again from the next throws', () => { settings.lenSamples = prev; vision.lenSamples = prev.slice(); saveSettings(); renderDartLen(); }); };
+  $('#dartLenReset').onclick = () => { const prev = settings.lenSamples, prevP = settings.pointSamples || []; settings.lenSamples = []; settings.pointSamples = []; vision.lenSamples = []; vision.pointSamples = []; saveSettings(); renderDartLen();
+    toast('Dart length reset — it is learned again from the next throws', () => { settings.lenSamples = prev; settings.pointSamples = prevP; vision.lenSamples = prev.slice(); vision.pointSamples = prevP.slice(); saveSettings(); renderDartLen(); }); };
   // detection snapshots
-  const HOW = { seen: 'seen', traced: 'traced', model: 'from flight', fused: '2 cameras' };
+  const HOW = { seen: 'seen', traced: 'traced', point: 'point added', model: 'from flight', fused: '2 cameras' };
   let snaps = [];
   vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
   function renderSnaps() {

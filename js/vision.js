@@ -859,7 +859,7 @@
         const [bx, by] = O.apply(g.Hib, cx, cy);
         const nd = normalDir(g.Hbi, bx, by, g.f, this.W / 2, this.H / 2);
         const tip = tipOf(px, g.roi.w, nd);
-        const fin = this.refineTip(F, tip, nd, thr, W, H);
+        const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         const [x, y] = O.apply(g.Hib, ix, iy);
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
@@ -882,7 +882,7 @@
   // The visible part of a dart often stops before the board: the thin point and a silver barrel barely show.
   // 1) follow the dart's line further towards the board with a more sensitive test;
   // 2) if the dart still looks far too short and its far end is wide (a flight), place the tip one dart length from the flight.
-  Vision.prototype.refineTip = function (F, tip, nd, thr, W, H) {
+  Vision.prototype.refineTip = function (F, tip, nd, thr, W, H, blob) {
     const pxPerMm = nd ? nd.len / 40 : 0, dir = tip.dir;
     const out = { x: tip.x, y: tip.y, how: 'seen', raw: { x: tip.x, y: tip.y } };
     if (!dir || !pxPerMm) return out;
@@ -898,6 +898,10 @@
     }
     const back = TR.back == null ? 2 : TR.back;   // blur and the 1 px tolerance make the traced line about 2 px too long
     if (last > back) { last -= back; out.x = tip.x + dir.x * last; out.y = tip.y + dir.y * last; out.how = 'traced'; out.traced = last / pxPerMm; }
+    // The steel point is thin and dark: on the black segments it often doesn't show at all, and the line stops at the
+    // barrel. Find where the wide barrel starts; if less of the point is seen in front of it than a whole point,
+    // put the tip one point length in front of the barrel, along the dart's line (worked out in 3D for this camera).
+    if (blob && !TR.noPoint) { try { const p = this.pointFix(blob, tip, out); if (p) Object.assign(out, p); } catch (e) { /* keep the traced tip */ } }
     // 3D check: the dart as a straight stick of length L (tip to the back of the flight). The flight end sits on the
     // camera ray through the far end of the dart in the picture; the tilt is the one whose projected line matches the
     // dart's angle in the picture. That gives where the stick enters the board, and how high up our lowest seen point is.
@@ -935,10 +939,87 @@
         const m = model(L);
         if (m) { out.seenHeight = m.h; out.tilt = m.b;
           // only when the lowest seen point is clearly well above the board (barrel and point not seen)
-          if (m.h > 30) { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
+          if (m.h > 30 && !out.barrel) { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
       }
     }
     return out;
+  };
+  // Where the barrel starts, and where the tip would be one point length in front of it.
+  // px: the dart's changed pixels (ROI coordinates); tip: from tipOf; out: the traced tip so far.
+  Vision.prototype.pointFix = function (px, tip, out) {
+    const g = this.geo, cam = g && g.cam, dir = tip.dir;
+    if (!cam || !dir || !(tip.elong > 2.5)) return null;
+    const w = g.roi.w, ax = -dir.x, ay = -dir.y, sx = -ay, sy = ax;      // a: from the tip towards the flights
+    const lo = new Map(), hi = new Map(); let span = 0;
+    for (let i = 0; i < px.length; i++) {
+      const x = px[i] % w, y = (px[i] - x) / w, b = (x - tip.x) * ax + (y - tip.y) * ay, s = (x - tip.x) * sx + (y - tip.y) * sy;
+      const k = Math.round(b); if (k < 0) continue; if (k > span) span = k;
+      if (!lo.has(k) || s < lo.get(k)) lo.set(k, s); if (!hi.has(k) || s > hi.get(k)) hi.set(k, s);
+    }
+    if (span < 12) return null;
+    const width = (k) => lo.has(k) ? hi.get(k) - lo.get(k) + 1 : 0;
+    const ws = []; for (let k = 0; k <= span * 0.45; k++) ws.push(width(k));
+    const Wb = ws.slice().sort((a, b) => a - b)[Math.floor(ws.length * 0.7)];
+    if (!(Wb >= 3)) return null;
+    let sh = -1; for (let k = 0; k < span * 0.5; k++) if (width(k) >= 0.55 * Wb && width(k + 1) >= 0.55 * Wb) { sh = k; break; }
+    if (sh < 0) return null;
+    const ox = g.roi.x, oy = g.roi.y, B = [tip.x + ax * sh + ox, tip.y + ay * sh + oy];
+    const seen = Math.hypot(out.x + ox - B[0], out.y + oy - B[1]);
+    // the plane through the camera and the dart's line in the picture; the dart's direction is the board normal turned into it
+    const D1 = cam.ray(B[0], B[1]), D2 = cam.ray(B[0] + ax * 20, B[1] + ay * 20);
+    let n = [D1[1] * D2[2] - D1[2] * D2[1], D1[2] * D2[0] - D1[0] * D2[2], D1[0] * D2[1] - D1[1] * D2[0]]; const nl = Math.hypot(...n); if (!nl) return null; n = n.map(v => v / nl);
+    // darts land with the flights a little higher than the point: start from the normal tipped up by that much
+    const TR = this.trace || {}, up = (TR.tiltUp == null ? 15 : TR.tiltUp) * Math.PI / 180, z0 = [0, Math.sin(up), Math.cos(up)];
+    const zn = z0[0] * n[0] + z0[1] * n[1] + z0[2] * n[2];
+    let u = [z0[0] - zn * n[0], z0[1] - zn * n[1], z0[2] - zn * n[2]]; const ul = Math.hypot(...u); if (ul < 0.2) return null; u = u.map(v => v / ul);
+    const C = cam.C, at = (P) => {
+      const lam = (P * u[2] - C[2]) / D1[2]; if (!(lam > 0)) return null;
+      const T = [C[0] + lam * D1[0] - P * u[0], C[1] + lam * D1[1] - P * u[1], C[2] + lam * D1[2] - P * u[2]];
+      const t = cam.project(T[0], T[1], 0); return { u: t[0], v: t[1], len: Math.hypot(t[0] - B[0], t[1] - B[1]) };
+    };
+    const Ps = (this.pointSamples || []).slice().sort((a, b) => a - b), P = Ps.length >= 3 ? Ps[Ps.length >> 1] : 25;
+    const e = at(P); if (!e || e.len < 3) return null;
+    // the wide part must really be a barrel (~7 mm across at that distance), not just the base of the point
+    // (happens when most of the barrel sticks out past the board edge, outside the watched area)
+    const lamB = (P * u[2] - C[2]) / D1[2], wExp = cam.f * 6.5 / lamB;
+    if (!(Wb >= 0.55 * wExp)) return null;
+    const far = tip.far ? (tip.far.x - tip.x) * ax + (tip.far.y - tip.y) * ay - sh : 0;   // barrel front to the flights' end, px
+    const res = { barrel: { x: B[0] - ox, y: B[1] - oy }, pointPx: e.len, pointSeen: seen / e.len, restPx: far };
+    // Is the board dark where the line stopped? On a light segment the point shows clearly, so the traced end is the tip.
+    // On black (or a dark ring) the point fades into the board, so the line may stop short of the real tip.
+    const R = this.ref, nR = w * g.roi.h, M = g.mask, vals = [];
+    for (let i = 0; i < nR; i += 11) if (M[i]) vals.push(R[i]);
+    vals.sort((a, b) => a - b); const light = vals.length ? vals[Math.floor(vals.length * 0.9)] : 255;
+    // look just past where the line stopped (it often stops at a wire, right where a black segment begins)
+    let dark = false;
+    const ahead = Math.max(7, e.len * 0.35);
+    for (let k = 2; k <= ahead && !dark; k++) {
+      const ex = Math.round(out.x - ax * k), ey = Math.round(out.y - ay * k); let bg = 0, bc = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const xx = ex + i, yy = ey + j; if (xx >= 0 && yy >= 0 && xx < w && yy < g.roi.h) { bg += R[yy * w + xx]; bc++; } }
+      if (bc && bg / bc < light * 0.45) dark = true;
+    }
+    res.dark = dark;
+    // A point that stands out strongly right up to where the line stops really ends there (a shiny point, or a lamp on it)
+    const F = this.cur, thr = this.thrEff || this.thr || 14; let con = 0, cc = 0;
+    if (F) for (let k = 1; k <= Math.min(5, seen - 3); k++) { const xx = Math.round(out.x + ax * k), yy = Math.round(out.y + ay * k); if (xx >= 1 && yy >= 1 && xx < w - 1 && yy < g.roi.h - 1) {
+      let best = 255; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) best = Math.min(best, Math.abs(F[yy * w + xx] - R[(yy + j) * w + xx + i]));
+      let m = best; for (const [di, dj] of [[sx, sy], [-sx, -sy]]) { const x2 = Math.round(xx + di), y2 = Math.round(yy + dj); let b2 = 255; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) b2 = Math.min(b2, Math.abs(F[y2 * w + x2] - R[(y2 + j) * w + x2 + i])); m = Math.max(m, b2); }
+      con += m; cc++; } }
+    con = cc ? con / cc : 0; res.contrast = Math.round(con);
+    // only counts where the seen end itself lies on a dark part (else the contrast is the light segment's, not proof)
+    let eb = 0, ec = 0; for (let k = 0; k <= 3; k++) { const xx = Math.round(out.x + ax * k), yy = Math.round(out.y + ay * k); if (xx >= 0 && yy >= 0 && xx < w && yy < g.roi.h) { eb += R[yy * w + xx]; ec++; } }
+    const endDark = ec && eb / ec < light * 0.45;
+    const strong = endDark && con > Math.max(40, thr * 3);
+    // learn the point length from throws where the line ends on a light segment (the point shows clearly there)
+    if (out.how === 'traced' && !dark && seen > 0.3 * e.len && seen < 1.6 * e.len) {
+        let a = 2, b = 50; for (let k = 0; k < 16; k++) { const m = (a + b) / 2, r = at(m); if (!r || r.len > seen) b = m; else a = m; }
+        const Pm = Math.round((a + b) / 2);
+        if (Pm >= 4 && Pm < 45 && !TR.noLearn) { this.pointSamples = (this.pointSamples || []).concat([Pm]).slice(-30); res.pointMm = Pm; this.emit('point', this.pointSamples); }
+    }
+    // keep the traced tip when the whole point was seen; otherwise the traced line stopped short of the real tip
+    if (!TR.forcePoint && (strong || seen >= e.len || (!dark && seen >= 0.9 * e.len))) return res;
+    // project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
+    return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
   };
   // A small picture of each detection: what changed (blue), the dart's line, where the tip was put
   Vision.prototype.snapshot = function (px, tip, fin, d) {
@@ -960,6 +1041,7 @@
     const [fa, fb] = S(...P(tip.far.x, tip.far.y)), [ta, tb] = S(...P(fin.x, fin.y)), [ra, rb] = S(...P(tip.x, tip.y));
     x.strokeStyle = 'rgba(242,245,249,.8)'; x.lineWidth = 1.5; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(fa, fb); x.lineTo(ta, tb); x.stroke(); x.setLineDash([]);
     x.fillStyle = '#F7A14A'; x.beginPath(); x.arc(ra, rb, 3.5, 0, 7); x.fill();
+    if (fin.barrel) { const [ba, bb] = S(...P(fin.barrel.x, fin.barrel.y)); x.fillStyle = '#F2F5F9'; x.strokeStyle = '#222222'; x.lineWidth = 1; x.beginPath(); x.arc(ba, bb, 3.5, 0, 7); x.fill(); x.stroke(); }
     x.strokeStyle = '#6CCF97'; x.lineWidth = 2.5; x.beginPath(); x.arc(ta, tb, 7, 0, 7); x.stroke();
     const snap = { url: c.toDataURL('image/jpeg', 0.8), label: O.label(d), how: fin.how, seenMm: fin.seenMm, at: Date.now() };
     this.snaps = [snap].concat(this.snaps || []).slice(0, 8);

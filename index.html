@@ -900,7 +900,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         </div>
         <div class="readout" id="readout"></div>
         <div id="snapBox" hidden>
-          <div class="sub" style="margin-top:24px">Last detections <small>Blue: what changed · green ring: where the tip was put</small></div>
+          <div class="sub" style="margin-top:24px">Last detections <small>Blue: what changed · orange: end of the seen dart · white dot: front of the barrel · green ring: where the tip was put</small></div>
           <div class="snaps" id="snaps"></div>
         </div>
         <div id="calNote" class="notice" hidden><svg class="i"><use href="#i-circle-info"/></svg><span></span></div>
@@ -910,7 +910,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         <div class="card"><div class="body" style="padding-block:8px">
           <div class="opt"><div>Sensitivity<small>Raise it if darts are missed, lower it if shadows or flicker count as darts</small></div><input type="range" class="range" id="sens" min="10" max="50" step="1" aria-label="Sensitivity"></div>
           <div class="opt"><div>Smallest dart<small>Changes smaller than this are ignored</small></div><input type="range" class="range" id="minSize" min="4" max="40" step="1" aria-label="Smallest dart"></div>
-          <div class="opt"><div>Dart length <b id="dartLenVal" style="font-weight:500"></b><small id="dartLenHelp">Learned from your throws. Used to place the tip when only the flight and shaft can be seen. Reset it when you change darts.</small></div><button class="btn ghost sm" id="dartLenReset" type="button">Reset</button></div>
+          <div class="opt"><div>Dart length <b id="dartLenVal" style="font-weight:500"></b><small id="dartLenHelp">Learned from your throws. Used to place the tip when the point doesn't show, like a dark point on a black segment. Reset it when you change darts.</small></div><button class="btn ghost sm" id="dartLenReset" type="button">Reset</button></div>
           <div class="opt"><div>Re-take the empty board<small>Use it after the light in the room changes</small></div><button class="btn ghost sm" id="rebase" type="button">Re-take</button></div>
         </div></div>
       </div>

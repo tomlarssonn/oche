@@ -200,6 +200,7 @@
         v.on('diag', d => { if (i === this.ai) this.emit('diag', d); });
         v.on('snap', sn => this.emit('snap', Object.assign({ cam: i + 1 }, sn)));
         v.on('len', l => this.emit('len', l));
+        v.on('point', l => this.emit('point', l));
       });
     }
     get count() { return this.src.length; }
@@ -226,6 +227,7 @@
     set thr(x) { this.src.forEach(v => { v.thr = x; }); } get thr() { return this.act.thr; }
     set minFrac(x) { this.src.forEach(v => { v.minFrac = x; }); } get minFrac() { return this.act.minFrac; }
     set lenSamples(x) { const l = this.local; if (l) l.lenSamples = x; } get lenSamples() { const l = this.local; return l ? l.lenSamples : []; }
+    set pointSamples(x) { const l = this.local; if (l) l.pointSamples = x; } get pointSamples() { const l = this.local; return l ? l.pointSamples : []; }
     watching() { return this.src.filter(v => v.running && v.calOk()).length; }
     onDarts(i, ds) {
       if (this.watching() <= 1) { this.emit('darts', ds); return; }
