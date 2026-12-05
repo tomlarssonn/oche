@@ -14,7 +14,7 @@
     emit(ev, d) { (this.listeners[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error(e); } }); }
   }
   const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img, how: d.how, cam: d.cam });
-  const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref } : null;
+  const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref, tuned: !!c.tuned } : null;
 
   /* ---------- Camera side (iPhone): runs the detector, takes orders from the scoreboard ---------- */
   class CameraHost extends Emitter {
@@ -75,7 +75,9 @@
       else if (m.t === 'rebase') { v.rebase(); if (v.cal && v.calOk()) { const ref = v.captureRef(); if (ref) { v.cal.ref = ref; this.emit('cal', v.cal); } } }
       else if (m.t === 'find') { if (!v.running) await v.start(); const r = v.autoFind(); this.send({ t: 'found', id: m.id, r: r.pts ? { pts: r.pts, quality: r.quality } : { error: r.error } }); }
       else if (m.t === 'setcal' && Array.isArray(m.pts) && m.pts.length === 4) {
-        const cal = { pts: m.pts.map(p => [+p[0], +p[1]]), landscape: v.landscape, at: Date.now() };
+        let pts = m.pts.map(p => [+p[0], +p[1]]), tuned = false;
+        try { const ft = v.fineTune && v.fineTune(pts); if (ft) { pts = ft.pts; tuned = ft.moved > 1.5; } } catch (e) { /* keep the points */ }
+        const cal = { pts, landscape: v.landscape, at: Date.now(), tuned };
         v.setCalibration(cal); const ref = v.captureRef(); if (ref) cal.ref = ref;
         this.emit('cal', cal); this.send({ t: 'cal', id: m.id, cal: slimCal(cal) });
       }
@@ -214,7 +216,7 @@
     get runningCount() { return this.src.filter(v => v.running).length; }
     get stream() { return this.act.stream; } get snaps() { return this.act.snaps; }
     calOk() { return this.act.calOk(); } captureRef() { return this.act.captureRef(); } autoFind() { return this.act.autoFind(); }
-    saveCal(pts) { return this.act.saveCal(pts); } setVideo(on) { if (this.act.setVideo) this.act.setVideo(on); } setDiag(on) { if (this.act.setDiag) this.act.setDiag(on); }
+    saveCal(pts) { return this.act.saveCal(pts); } fineTune(pts) { return this.act.fineTune ? this.act.fineTune(pts) : null; } setVideo(on) { if (this.act.setVideo) this.act.setVideo(on); } setDiag(on) { if (this.act.setDiag) this.act.setDiag(on); }
     setCalibration(cal) { const l = this.local; if (l) l.setCalibration(cal); }
     // the game drives all cameras together
     async start() { const r = await Promise.all(this.src.map(v => Promise.resolve(v.start()).catch(() => false))); return r.some(Boolean); }

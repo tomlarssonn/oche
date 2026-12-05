@@ -489,6 +489,90 @@
     const H = mm(O.invert(b.T), mm(Hn, a.T));
     return H.map(x => x / H[8]);
   }
+  // Refine a board->image homography with the bull centre, black/light segment edges and the ring edges.
+  function refineCal(rgba, W, H, Hbi, opt) {
+    opt = opt || {};
+    const at = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return null; return (y * W + x) * 4; };
+    const lum = (u, v) => { const i = at(u, v); return i == null ? null : (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8; };
+    const cls = (u, v) => { const i = at(u, v); return i == null ? -1 : ringClass(rgba[i], rgba[i + 1], rgba[i + 2]); };
+    let H0 = Hbi, info = null;
+    for (let it = 0; it < 5; it++) {
+      const S = [], D = [], wt = [];
+      const add = (bx, by, u, v, w) => { S.push([bx, by]); D.push([u, v]); wt.push(w); };
+      // a) bull centre: middle of the inner bull's colour, looked for in the image around where the bull should be
+      const [c0, c1] = O.apply(H0, 0, 0), [e0, e1] = O.apply(H0, 15.9, 0), [f0, f1] = O.apply(H0, 0, 15.9);
+      const rb = Math.max(4, Math.hypot(e0 - c0, e1 - c1), Math.hypot(f0 - c0, f1 - c1));
+      let bx = 0, by = 0, bn = 0, gn = 0; const Hinv = O.invert(H0);
+      for (let v = Math.floor(c1 - rb * 1.3); v <= c1 + rb * 1.3; v++) for (let u = Math.floor(c0 - rb * 1.3); u <= c0 + rb * 1.3; u++) {
+        const c = cls(u, v); if (c === 2) gn++;
+        if (c === 1) { const [x, y] = O.apply(Hinv, u, v); if (Math.hypot(x, y) < 9) { bx += u; by += v; bn++; } } }
+      const bullOk = bn >= 6 && gn >= bn;
+      if (bullOk) add(0, 0, bx / bn, by / bn, 40);
+      // b) black/light segment edges at several distances (the wires between big single areas)
+      let edges = 0;
+      for (const r of [28, 40, 55, 70, 85, 118, 132, 146, 156]) for (let k = 0; k < 20; k++) {
+        const tb = 81 - k * 18, sg = k % 2 === 0 ? 1 : -1;     // segment k is black when k is even; it lies at larger angles
+        const prof = [];
+        for (let dt = -6; dt <= 6.001; dt += 0.25) { const t = (tb + dt) * Math.PI / 180, [u, v] = O.apply(H0, r * Math.cos(t), r * Math.sin(t)); prof.push([dt, lum(u, v)]); }
+        if (prof.some(q => q[1] == null)) continue;
+        let best = 0, bd = null;
+        for (let i = 6; i < prof.length - 6; i++) { let a = 0, b = 0; for (let j = 2; j <= 6; j++) { a += prof[i + j][1]; b += prof[i - j][1]; }
+          const st = (b - a) / 5 * sg; if (st > best) { best = st; bd = prof[i][0]; } }
+        if (bd == null || best < 25) continue;
+        const t = (tb + bd) * Math.PI / 180, [u, v] = O.apply(H0, r * Math.cos(t), r * Math.sin(t));
+        add(r * Math.cos(tb * Math.PI / 180), r * Math.sin(tb * Math.PI / 180), u, v, 1); edges++;
+      }
+      // c) ring edges: the double and treble bands along rays through the middle of each segment
+      let rings = 0;
+      for (let k = 0; k < 20; k++) for (const off of [-4, 4]) {
+        const t = (90 - k * 18 + off) * Math.PI / 180, ring = k % 2 === 0 ? 1 : 2;
+        const seq = []; for (let r = 85; r <= 185; r += 0.5) { const [u, v] = O.apply(H0, r * Math.cos(t), r * Math.sin(t)); seq.push([r, cls(u, v), u, v]); }
+        for (const [r0, r1] of [[99, 107], [162, 170]]) {
+          let bestRun = null;
+          for (let i = 0; i < seq.length; i++) { if (seq[i][1] !== ring) continue; let j = i; while (j + 1 < seq.length && seq[j + 1][1] === ring) j++;
+            const len = seq[j][0] - seq[i][0], mid = (seq[i][0] + seq[j][0]) / 2;
+            if (len > 3 && len < 14 && Math.abs(mid - (r0 + r1) / 2) < 10 && (!bestRun || Math.abs(mid - (r0 + r1) / 2) < Math.abs(bestRun[2] - (r0 + r1) / 2))) bestRun = [i, j, mid];
+            i = j; }
+          if (!bestRun) continue;
+          const [i, j] = bestRun; rings++;
+          add(r0 * Math.cos(t), r0 * Math.sin(t), seq[i][2], seq[i][3], 1);
+          add(r1 * Math.cos(t), r1 * Math.sin(t), seq[j][2], seq[j][3], 1);
+        }
+      }
+      // d) the outer edge of the double ring by brightness: coloured ring inside, black number ring outside (any board)
+      for (let k = 0; k < 40 && rings < 15; k++) {   // only needed when the ring colours can't be read
+        const t = (90 - k * 9 + 4.5) * Math.PI / 180, prof = [];
+        for (let r = 158; r <= 182.001; r += 0.5) { const [u, v] = O.apply(H0, r * Math.cos(t), r * Math.sin(t)); prof.push([r, lum(u, v)]); }
+        if (prof.some(q => q[1] == null)) continue;
+        let best = 0, br = null;
+        for (let i = 3; i < prof.length - 3; i++) { const st = (prof[i - 1][1] + prof[i - 2][1] + prof[i - 3][1] - prof[i + 1][1] - prof[i + 2][1] - prof[i + 3][1]) / 3; if (st > best) { best = st; br = prof[i][0]; } }
+        if (br == null || best < 25) continue;
+        const [u, v] = O.apply(H0, br * Math.cos(t), br * Math.sin(t)); add(170 * Math.cos(t), 170 * Math.sin(t), u, v, 2);
+      }
+      if (edges < 30 || S.length < 60) return info;
+      // weighted fit (repeat heavy points), then drop the worst matches and fit again
+      const fit = (keep) => { const s2 = [], d2 = []; S.forEach((p, i) => { if (!keep[i]) return; for (let k = 0; k < wt[i]; k++) { s2.push(p); d2.push(D[i]); } }); return homographyLS(s2, d2); };
+      let keep = S.map(() => true), Hn = fit(keep); if (!Hn) return info;
+      for (let pass = 0; pass < 2; pass++) {
+        const res = S.map((p, i) => { const [u, v] = O.apply(Hn, p[0], p[1]); return Math.hypot(u - D[i][0], v - D[i][1]); });
+        const md = res.slice().sort((a, b) => a - b)[res.length >> 1]; keep = res.map((e, i) => wt[i] > 1 || e <= Math.max(1.5, md * 3));
+        const H2 = fit(keep); if (!H2) break; Hn = H2;
+      }
+      const res = S.map((p, i) => { const [u, v] = O.apply(Hn, p[0], p[1]); return Math.hypot(u - D[i][0], v - D[i][1]); }).filter((e, i) => keep[i]);
+      info = { H: Hn, edges, rings, bull: bullOk, err: res.reduce((a, b) => a + b, 0) / res.length };
+      H0 = Hn;
+    }
+    return info;
+  }
+  function fineTunePts(rgba, W, H, pts) {
+    const px = pts.map(p => [p[0] * W, p[1] * H]), Hbi = O.homography(O.CAL_TARGETS, px); if (!Hbi) return null;
+    const r = refineCal(rgba, W, H, Hbi); if (!r || r.edges < 60 || !(r.err < 3)) return null;
+    const out = O.CAL_TARGETS.map(([x, y]) => O.apply(r.H, x, y));
+    const size = Math.hypot(px[0][0] - px[2][0], px[0][1] - px[2][1]) + Math.hypot(px[1][0] - px[3][0], px[1][1] - px[3][1]);
+    const moved = Math.max(...out.map((q, i) => Math.hypot(q[0] - px[i][0], q[1] - px[i][1])));
+    if (moved > size * 0.04) return null;      // far from where the points were put: don't override the user
+    return { pts: out.map(([u, v]) => [u / W, v / H]), moved, err: r.err, edges: r.edges };
+  }
   function autoCalibrate(rgba, W, H) {
     const cls = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= H) return -1; const i = (y * W + x) * 4; return ringClass(rgba[i], rgba[i + 1], rgba[i + 2]); };
     // 1. green ring pixels on a coarse grid
@@ -574,6 +658,9 @@
       Hbi = homographyLS(S, D);
     }
     if (!Hbi) return { error: 'fit' };
+    // 5. pin the perspective: a circle seen at an angle fits many slightly different views, which turn the segment
+    // lines a few degrees off the wires. The bull's centre and the edges between black and light segments fix that.
+    const ref = refineCal(rgba, W, H, Hbi); if (ref) Hbi = ref.H;
     const pts = O.CAL_TARGETS.map(([x, y]) => { const [u, v] = O.apply(Hbi, x, y); return [u / W, v / H]; });
     return { pts, quality: rays / total, rays, total, Hbi };
   }
@@ -670,6 +757,16 @@
       const r = makeRef(this.grabFull(), this.W, this.H, this.geo.Hib);
       if (r.pts.length < 8) return null;
       return { W: r.W, H: r.H, pts: r.pts, tpl: b64.enc(r.tpl) };
+    }
+    // Fine-tune calibration points (normalised 0..1) to the wires and rings in the current picture.
+    // Returns { pts, moved } or null when the picture doesn't give a clear, close answer (then keep the points as they are).
+    fineTune(pts) {
+      const vw = this.video.videoWidth, vh = this.video.videoHeight; if (!vw || !pts) return null;
+      const k = Math.min(1, 1920 / Math.max(vw, vh)), w = Math.round(vw * k), h = Math.round(vh * k);
+      const c = this.bigCanvas || (this.bigCanvas = document.createElement('canvas'));
+      c.width = w; c.height = h; const cx = c.getContext('2d', { willReadFrequently: true });
+      cx.drawImage(this.video, 0, 0, w, h);
+      return fineTunePts(cx.getImageData(0, 0, w, h).data, w, h, pts);
     }
     // Find the board in the current picture (full resolution, up to 1920 px). See autoCalibrate.
     autoFind() {
@@ -1049,6 +1146,6 @@
   };
   function blend(dst, src) { for (let i = 0; i < dst.length; i++) dst[i] = (dst[i] * 7 + src[i]) >> 3; }
 
-  const api = { normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
+  const api = { refineCal, fineTunePts, normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheVision = api;
 })(typeof window !== 'undefined' ? window : this);

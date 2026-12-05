@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.0';
+  const VERSION = '0.10.1';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -889,15 +889,18 @@
       const b = $('#calSave'); b.disabled = true;
       const cal = await vision.saveCal(cam.pts.map(p => p.slice())); b.disabled = false;
       if (!cal) { toast('No answer from the camera device — try again'); return; }
+      if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); }
       renderStageMsg();
-      toast(cal.hasRef ? 'Calibration saved on the camera — auto-align is on' : 'Calibration saved on the camera'); return;
+      toast((cal.tuned ? 'Lined up with the wires and saved on the camera' : 'Calibration saved on the camera') + (cal.hasRef ? ' — auto-align is on' : '')); return;
     }
     const prev = settings.cal;
+    let tuned = null; try { tuned = vision.fineTune(cam.pts); } catch (e) { tuned = null; }
+    if (tuned) { cam.pts = tuned.pts.map(p => p.slice()); drawOverlay(); if (!(tuned.moved > 1.5)) tuned = null; }
     settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() };
     vision.setCalibration(settings.cal);
     const ref = vision.captureRef(); if (ref) settings.cal.ref = ref;
     saveSettings(); renderStageMsg();
-    toast(ref ? 'Calibration saved — auto-align is on' : 'Calibration saved (auto-align needs a clearer view)', () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
+    toast((tuned ? 'Lined up with the wires and saved' : 'Calibration saved') + (ref ? ' — auto-align is on' : ' (auto-align needs a clearer view)'), () => { settings.cal = prev; saveSettings(); vision.setCalibration(prev); camReady(); });
   };
   $('#camTest').onclick = () => cam.testing ? stopTest() : startTest();
   function startTest() { cam.testing = true; cam.tips = []; vision.rebase(); vision.setMode('watch'); if (vision.remote) vision.setDiag(true); $('#camTest').textContent = 'Stop test'; renderReadout(); }
