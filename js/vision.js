@@ -984,6 +984,7 @@
     const out = { x: tip.x, y: tip.y, how: 'seen', raw: { x: tip.x, y: tip.y } };
     if (!dir || !pxPerMm) return out;
     const TR = this.trace || {};
+    if (blob && !TR.noPoint) { try { if (this.flightOnly(blob, tip)) { const h = this.hiddenTip(blob, tip); if (h) return Object.assign(out, h); } } catch (e) { /* go on as usual */ } }
     const low = Math.max(TR.lowMin || 6, Math.round(thr * (TR.lowK || 0.6))), gapMax = Math.max(TR.gapPx || 2, pxPerMm * (TR.gapMm || 1.5)), maxExt = Math.max(10, pxPerMm * 70);
     const px = -dir.y, py = dir.x, side = TR.side == null ? 1 : TR.side;   // across the dart
     let last = 0, run = 0, lastRun = 0;
@@ -998,7 +999,11 @@
     // The steel point is thin and dark: on the black segments it often doesn't show at all, and the line stops at the
     // barrel. Find where the wide barrel starts; if less of the point is seen in front of it than a whole point,
     // put the tip one point length in front of the barrel, along the dart's line (worked out in 3D for this camera).
-    if (blob && !TR.noPoint) { try { const p = this.pointFix(blob, tip, out); if (p) Object.assign(out, p); } catch (e) { /* keep the traced tip */ } }
+    if (blob && !TR.noPoint) { try {
+      const p = this.pointFix(blob, tip, out);
+      if (p && p.hidden) { const h = this.hiddenTip(blob, tip); if (h) Object.assign(out, h); }
+      else if (p) Object.assign(out, p);
+    } catch (e) { /* keep the traced tip */ } }
     // 3D check: the dart as a straight stick of length L (tip to the back of the flight). The flight end sits on the
     // camera ray through the far end of the dart in the picture; the tilt is the one whose projected line matches the
     // dart's angle in the picture. That gives where the stick enters the board, and how high up our lowest seen point is.
@@ -1032,11 +1037,20 @@
         out.lenFit = Lfit; this.emit('len', this.lenSamples);
       }
       const Ls = (this.lenSamples || []).slice().sort((a, b) => a - b), L = Ls.length >= 5 ? Ls[Ls.length >> 1] : null;
+      // learn how the player's darts sit in the board (3D direction), from darts whose tip we really saw
+      if ((out.how === 'traced' || out.how === 'seen') && !TR.noLearn) { try {
+        const Lu = L || 140, [tx, ty] = O.apply(g.Hib, out.x + g.roi.x, out.y + g.roi.y), T = [tx, ty, 0];
+        const CT = [C[0] - T[0], C[1] - T[1], C[2]], a = D[0] * D[0] + D[1] * D[1] + D[2] * D[2], b = 2 * (D[0] * CT[0] + D[1] * CT[1] + D[2] * CT[2]), c = CT[0] * CT[0] + CT[1] * CT[1] + CT[2] * CT[2] - Lu * Lu, disc = b * b - 4 * a * c;
+        if (disc > 0) {
+          const cands = [(-b - Math.sqrt(disc)) / (2 * a), (-b + Math.sqrt(disc)) / (2 * a)].map(mu => { const P3 = [C[0] + mu * D[0], C[1] + mu * D[1], C[2] + mu * D[2]]; return [(P3[0] - T[0]) / Lu, (P3[1] - T[1]) / Lu, P3[2] / Lu]; }).filter(v => v[2] > 0.6);
+          if (cands.length) { const v = cands.sort((p, q) => q[2] - p[2])[0]; this.dirSamples = (this.dirSamples || []).concat([v]).slice(-20); }
+        }
+      } catch (e) { /* only learning */ } }
       if (L) {
         const m = model(L);
         if (m) { out.seenHeight = m.h; out.tilt = m.b;
           // only when the lowest seen point is clearly well above the board (barrel and point not seen)
-          if (m.h > 30 && !out.barrel) { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
+          if (m.h > 30 && !out.barrel && out.how !== 'hidden') { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
       }
     }
     return out;
@@ -1080,6 +1094,7 @@
     // (happens when most of the barrel sticks out past the board edge, outside the watched area)
     const lamB = (P * u[2] - C[2]) / D1[2], wExp = cam.f * 6.5 / lamB;
     if (!(Wb >= 0.55 * wExp)) return null;
+    if (Wb > 2.4 * wExp) return { hidden: true };     // far wider than a barrel: we only see the flights
     const far = tip.far ? (tip.far.x - tip.x) * ax + (tip.far.y - tip.y) * ay - sh : 0;   // barrel front to the flights' end, px
     const res = { barrel: { x: B[0] - ox, y: B[1] - oy }, pointPx: e.len, pointSeen: seen / e.len, restPx: far };
     // Is the board dark where the line stopped? On a light segment the point shows clearly, so the traced end is the tip.
@@ -1113,17 +1128,87 @@
         const Pm = Math.round((a + b) / 2);
         if (Pm >= 4 && Pm < 45 && !TR.noLearn) { this.pointSamples = (this.pointSamples || []).concat([Pm]).slice(-30); res.pointMm = Pm; this.emit('point', this.pointSamples); }
     }
-    // keep the traced tip when the whole point was seen; otherwise the traced line stopped short of the real tip
-    if (!TR.forcePoint && (strong || seen >= e.len || (!dark && seen >= 0.9 * e.len))) return res;
-    // project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
+    if (TR.forcePoint) return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
+    if (strong) return res;
+    if (TR.oldRule) return (seen >= e.len || (!dark && seen >= 0.9 * e.len)) ? res : Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
+    // Look for a faint point beyond where the line stopped: average the change along the dart's line over a few pixels
+    // and compare it with the board just beside the line. A real point leaves a weak but steady trail; plain board doesn't.
+    let ext = 0;
+    if (F && !TR.noFaint) {
+      const Y = (x, y) => F[y * w + x], ev = (cx0, cy0) => {
+        const xx = Math.round(cx0), yy = Math.round(cy0); if (xx < 2 || yy < 2 || xx >= w - 2 || yy >= g.roi.h - 2) return null;
+        let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+        const v = Y(xx, yy); return Math.max(v - mx, mn - v, 0); };
+      const along = (t0, off) => { let sm = 0, n = 0;
+        for (let t = t0; t < t0 + 6; t++) { let b = 0, ok = false;
+          for (const o of [off - 1, off, off + 1]) { const r = ev(out.x - ax * t + sx * o, out.y - ay * t + sy * o); if (r != null) { b = Math.max(b, r); ok = true; } }
+          if (ok) { sm += b; n++; } }
+        return n ? sm / n : null; };
+      const maxExt = Math.max(8, e.len * 1.3 - seen, e.len * 0.3); let miss = 0;
+      for (let t = 1; t <= maxExt; t += 2) {
+        const line = along(t, 0); if (line == null) break;
+        let ctrl = 0; for (const o of [-6, -9, 6, 9]) { const c = along(t, o); if (c != null) ctrl = Math.max(ctrl, c); }
+        if (line > 3 && line > ctrl * 1.6 + 2) { ext = t + 3; miss = 0; } else if (++miss > 1) break;   // one miss allowed: crossing a wire
+      }
+    }
+    res.faint = ext;
+    const total = seen + ext;
+    if (seen >= e.len) return ext > 0 ? Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' }) : res;
+    if (ext > 0) {
+      // followed the point further on: that's the tip, unless it's still clearly short of a whole point
+      if (total >= 0.6 * e.len) return Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' });
+    } else if (dark ? seen >= 0.75 * e.len : seen >= 0.9 * e.len) {
+      // nothing more to see: most of the point is in view, so it really ends there (e.g. right at a wire)
+      return res;
+    }
+    // the point is hidden: project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
     return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
+  };
+  // Only the flights are in view (the rest is behind another dart, or out of the picture). The flights' outline says
+  // little about the dart's direction, so use how darts sit at that spot instead: tipped up a little from the board's
+  // normal, one dart length (learned) from the back of the flights to the tip.
+  // How darts sit in the board: the median of learned directions, or the normal tipped up 15 degrees
+  Vision.prototype.dartDir = function () {
+    const TR = this.trace || {}, Sm = this.dirSamples || [];
+    if (Sm.length >= 3 && !TR.noDirLearn) { const m = [0, 1, 2].map(i => Sm.map(v => v[i]).sort((a, b) => a - b)[Sm.length >> 1]), l = Math.hypot(...m); if (l > 0.5) return m.map(v => v / l); }
+    const up = (TR.tiltUp == null ? 15 : TR.tiltUp) * Math.PI / 180; return [0, Math.sin(up), Math.cos(up)];
+  };
+  // Is this blob just the flights? Much shorter than a whole dart would look here, and much wider than a barrel.
+  Vision.prototype.flightOnly = function (blob, tip) {
+    const g = this.geo, cam = g && g.cam; if (!cam || blob.length < 30) return false;
+    const w = g.roi.w, ox = g.roi.x, oy = g.roi.y, up = 15 * Math.PI / 180, u = [0, Math.sin(up), Math.cos(up)];
+    const [bx, by] = O.apply(g.Hib, tip.x + ox, tip.y + oy), p0 = cam.project(bx, by, 0), p1 = cam.project(bx + u[0] * 140, by + u[1] * 140, u[2] * 140);
+    let dx = p1[0] - p0[0], dy = p1[1] - p0[1]; const Lpx = Math.hypot(dx, dy); if (Lpx < 20 || !(p0[2] > 0)) return false; dx /= Lpx; dy /= Lpx;
+    const T = [], S = []; for (let i = 0; i < blob.length; i += 2) { const x = blob[i] % w, y = (blob[i] - x) / w; T.push(x * dx + y * dy); S.push(-x * dy + y * dx); }
+    T.sort((a, b) => a - b); S.sort((a, b) => a - b);
+    const q = (A, f) => A[Math.min(A.length - 1, Math.floor(A.length * f))];
+    const span = q(T, 0.97) - q(T, 0.03), width = q(S, 0.97) - q(S, 0.03), wExp = cam.f * 6.5 / p0[2];
+    return span < 0.5 * Lpx && width > 2.4 * wExp;
+  };
+  Vision.prototype.hiddenTip = function (blob, tip) {
+    const g = this.geo, cam = g && g.cam; if (!cam) return null;
+    const w = g.roi.w, ox = g.roi.x, oy = g.roi.y, u = this.dartDir();
+    const Ls = (this.lenSamples || []).slice().sort((a, b) => a - b), L = Ls.length >= 5 ? Ls[Ls.length >> 1] : 145;
+    // image direction of such a dart near here, pointing away from the board
+    const [bx, by] = O.apply(g.Hib, tip.x + ox, tip.y + oy), p0 = cam.project(bx, by, 0), p1 = cam.project(bx + u[0] * 60, by + u[1] * 60, u[2] * 60);
+    let dx = p1[0] - p0[0], dy = p1[1] - p0[1]; const dl = Math.hypot(dx, dy); if (dl < 1) return null; dx /= dl; dy /= dl;
+    // back of the flights: the blob's farthest pixels in that direction
+    let best = -Infinity, fx = 0, fy = 0, n = 0; const pr = [];
+    for (let i = 0; i < blob.length; i++) { const x = blob[i] % w, y = (blob[i] - x) / w; pr.push(x * dx + y * dy); }
+    const top = pr.slice().sort((a, b) => b - a)[Math.min(pr.length - 1, Math.max(2, Math.round(pr.length * 0.02)))];
+    for (let i = 0; i < blob.length; i++) if (pr[i] >= top) { const x = blob[i] % w; fx += x; fy += (blob[i] - x) / w; n++; }
+    if (!n) return null; fx /= n; fy /= n;
+    const C = cam.C, D = cam.ray(fx + ox, fy + oy), lam = (L * u[2] - C[2]) / D[2]; if (!(lam > 0)) return null;
+    const T = [C[0] + lam * D[0] - L * u[0], C[1] + lam * D[1] - L * u[1]], ti = cam.project(T[0], T[1], 0);
+    return { x: ti[0] - ox, y: ti[1] - oy, how: 'hidden', far: { x: fx, y: fy } };
   };
   // A small picture of each detection: what changed (blue), the dart's line, where the tip was put
   Vision.prototype.snapshot = function (px, tip, fin, d) {
     if (typeof document === 'undefined' || !this.canvas.getContext) return;
     const g = this.geo, w = g.roi.w, P = (x, y) => this.toFrame(x, y);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    const pts = [tip.far, fin, tip.raw || tip].map(p => P(p.x, p.y));
+    const farP = fin.far || tip.far;
+    const pts = [farP, fin, tip.raw || tip].map(p => P(p.x, p.y));
     for (let k = 0; k < px.length; k += 3) { const [u, v] = P(px[k] % w, (px[k] - px[k] % w) / w); pts.push([u, v]); }
     pts.forEach(([u, v]) => { x0 = Math.min(x0, u); y0 = Math.min(y0, v); x1 = Math.max(x1, u); y1 = Math.max(y1, v); });
     const pad = 24, side = Math.max(90, x1 - x0 + pad * 2, y1 - y0 + pad * 2), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -1135,7 +1220,7 @@
     const S = (u, v) => [(u - sx) * k, (v - sy) * k];
     x.fillStyle = 'rgba(121,184,247,.45)';
     for (let i = 0; i < px.length; i += 2) { const [u, v] = S(...P(px[i] % w, (px[i] - px[i] % w) / w)); x.fillRect(u - 1, v - 1, 2, 2); }
-    const [fa, fb] = S(...P(tip.far.x, tip.far.y)), [ta, tb] = S(...P(fin.x, fin.y)), [ra, rb] = S(...P(tip.x, tip.y));
+    const [fa, fb] = S(...P(farP.x, farP.y)), [ta, tb] = S(...P(fin.x, fin.y)), [ra, rb] = S(...P(tip.x, tip.y));
     x.strokeStyle = 'rgba(242,245,249,.8)'; x.lineWidth = 1.5; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(fa, fb); x.lineTo(ta, tb); x.stroke(); x.setLineDash([]);
     x.fillStyle = '#F7A14A'; x.beginPath(); x.arc(ra, rb, 3.5, 0, 7); x.fill();
     if (fin.barrel) { const [ba, bb] = S(...P(fin.barrel.x, fin.barrel.y)); x.fillStyle = '#F2F5F9'; x.strokeStyle = '#222222'; x.lineWidth = 1; x.beginPath(); x.arc(ba, bb, 3.5, 0, 7); x.fill(); x.stroke(); }

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.1';
+  const VERSION = '0.10.2';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -205,13 +205,13 @@
   if (ROLE === 'camera') {
     if (!settings.camCode) { settings.camCode = LINK.newCode(); saveSettings(); }
     host = new LINK.CameraHost(vision, settings.camCode, peerOpts);
-    host.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.running) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    host.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.running && !cam.edited) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
     host.on('settings', m => { if (typeof m.thr === 'number') settings.thr = m.thr; if (typeof m.minFrac === 'number') settings.minSize = Math.round(m.minFrac * 10000); saveSettings(); });
     host.on('taken', () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); });
     host.on('state', () => { renderRoleCard(); renderDim(); });
   }
   if (ROLE !== 'camera') {
-    vision.on('cal', cal => { if (view === 'camera' && vision.remote && vision.video.videoWidth && cam.drag < 0) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    vision.on('cal', cal => { if (view === 'camera' && vision.remote && vision.video.videoWidth && cam.drag < 0 && !cam.edited) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
     vision.on('link', () => { setPill(vision.status); renderRoleCard(); renderSetupCam(); if (view === 'camera' && vision.remote && vision.running) vision.setVideo(true); });
     sources.forEach((v, i) => { if (v.remote) v.video.addEventListener('loadedmetadata', () => { if (vision.ai !== i) return; if (view === 'camera') camReady(); else if (miniOn) drawOverlay($('#miniOv'), false); }); });
     sources.forEach(v => $('#camHolder').appendChild(v.video));
@@ -232,6 +232,8 @@
     if (play.phase === 'bulloff') { boAdd(darts[0]); return; }
     if (play.phase === 'numthrow') { ntAdd(darts[0]); return; }
     if (play.phase === 'match') darts.forEach(d => matchAdd(d));
+    const hid = darts.find(d => d.how === 'hidden');
+    if (hid && play.phase === 'match') toast(`${O.label(hid)}? That dart was mostly hidden — check the score`);
   });
   vision.on('cleared', () => {
     if (view === 'camera' && cam.testing) { cam.tips = []; renderReadout(); drawOverlay(); }
@@ -756,7 +758,7 @@
   $('#mCam').onclick = toggleMiniCam;
 
   /* ======================= CAMERA TAB ======================= */
-  const cam = { pts: null, drag: -1, testing: false, tips: [] };
+  const cam = { pts: null, drag: -1, testing: false, tips: [], edited: false };   // edited: points moved or found but not saved yet
   function enterCamera() {
     mountVideo($('#stage'));
     $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize; renderDartLen();
@@ -802,7 +804,7 @@
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
     const vc = vision.cal, have = vc && vc.landscape === vision.landscape;
-    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts();
+    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts(); cam.edited = false;
     renderStageMsg(); drawOverlay();
     if (!have) setTimeout(() => findBoard(true), 900);   // first time: try to place the points automatically
   }
@@ -841,7 +843,7 @@
     let grabOff = [0, 0];
     svg.addEventListener('pointerdown', e => {
       const g = e.target.closest('.h'); if (!g) return;
-      cam.drag = +g.dataset.i; svg.setPointerCapture(e.pointerId);
+      cam.drag = +g.dataset.i; cam.edited = true; svg.setPointerCapture(e.pointerId);
       const w = vision.video.videoWidth, h = vision.video.videoHeight, [x, y] = toVid(e);
       grabOff = [cam.pts[cam.drag][0] * w - x, cam.pts[cam.drag][1] * h - y];
       showLoupe(e); e.preventDefault();
@@ -868,7 +870,7 @@
       loupe.classList.add('on');
     }
   })();
-  $('#calReset').onclick = () => { cam.pts = defaultPts(); drawOverlay(); };
+  $('#calReset').onclick = () => { cam.pts = defaultPts(); cam.edited = true; drawOverlay(); };
   function findBoard(quiet) {
     if (!vision.running) return;
     const b = $('#calFind'); b.disabled = true; b.lastChild.textContent = 'Looking…';
@@ -876,7 +878,7 @@
       const r = await vision.autoFind() || { error: 'link' };
       b.disabled = false; b.lastChild.textContent = 'Find board';
       if (r.pts) {
-        cam.pts = r.pts; drawOverlay();
+        cam.pts = r.pts; cam.edited = true; drawOverlay();
         toast(r.quality >= 0.6 ? 'Board found — check the rings, then save' : 'Board found, roughly — check the rings and drag any point that is off');
       } else if (!quiet) toast(r.error === 'link' ? 'No answer from the camera device' : r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
     }, 30);
@@ -889,14 +891,14 @@
       const b = $('#calSave'); b.disabled = true;
       const cal = await vision.saveCal(cam.pts.map(p => p.slice())); b.disabled = false;
       if (!cal) { toast('No answer from the camera device — try again'); return; }
-      if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); }
+      if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); } cam.edited = false;
       renderStageMsg();
       toast((cal.tuned ? 'Lined up with the wires and saved on the camera' : 'Calibration saved on the camera') + (cal.hasRef ? ' — auto-align is on' : '')); return;
     }
     const prev = settings.cal;
     let tuned = null; try { tuned = vision.fineTune(cam.pts); } catch (e) { tuned = null; }
     if (tuned) { cam.pts = tuned.pts.map(p => p.slice()); drawOverlay(); if (!(tuned.moved > 1.5)) tuned = null; }
-    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() };
+    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() }; cam.edited = false;
     vision.setCalibration(settings.cal);
     const ref = vision.captureRef(); if (ref) settings.cal.ref = ref;
     saveSettings(); renderStageMsg();
@@ -936,7 +938,7 @@
   $('#dartLenReset').onclick = () => { const prev = settings.lenSamples, prevP = settings.pointSamples || []; settings.lenSamples = []; settings.pointSamples = []; vision.lenSamples = []; vision.pointSamples = []; saveSettings(); renderDartLen();
     toast('Dart length reset — it is learned again from the next throws', () => { settings.lenSamples = prev; settings.pointSamples = prevP; vision.lenSamples = prev.slice(); vision.pointSamples = prevP.slice(); saveSettings(); renderDartLen(); }); };
   // detection snapshots
-  const HOW = { seen: 'seen', traced: 'traced', point: 'point added', model: 'from flight', fused: '2 cameras' };
+  const HOW = { seen: 'seen', traced: 'traced', point: 'point added', hidden: 'mostly hidden', model: 'from flight', fused: '2 cameras' };
   let snaps = [];
   vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
   function renderSnaps() {
@@ -953,7 +955,7 @@
   vision.on('realigned', r => {
     if (r.local !== false) { settings.cal = r.cal; saveSettings(); }
     toast(r.auto ? 'Camera moved — board found again' : `Camera moved — re-aligned (${nf1.format(r.shift)} px)`);
-    if (view === 'camera') { cam.pts = r.cal.pts.map(p => p.slice()); drawOverlay(); }
+    if (view === 'camera' && !cam.edited) { cam.pts = r.cal.pts.map(p => p.slice()); drawOverlay(); }
     const mo = $('#miniOv'); if (mo && miniOn) drawOverlay(mo, false);
   });
   function renderVoicePick() {
