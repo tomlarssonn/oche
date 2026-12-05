@@ -403,7 +403,9 @@ html,body{overscroll-behavior:none}
 html{touch-action:manipulation}   /* no double-tap zoom when tapping the board quickly */
 .opt[hidden]+.opt{border-top:0}
 body{-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;font-variant-numeric:tabular-nums}
-input{-webkit-user-select:text;user-select:text}
+/* Text fields must stay selectable: .input input uses all:unset, which would inherit user-select:none from body,
+   and iOS Safari then refuses to focus the field at all. */
+input,textarea,.input input{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default;cursor:text}
 table{min-width:0}
 header .bar{padding:0 max(16px,env(safe-area-inset-left)) 0 max(16px,env(safe-area-inset-right));height:56px;gap:12px}
 .mark{font-size:16px}
