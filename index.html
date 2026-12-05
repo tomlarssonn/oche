@@ -2,7 +2,7 @@
 <html lang="en" data-mode="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -400,7 +400,13 @@ html{scrollbar-color:var(--sb-thumb) var(--bg)}
 :root[data-mode="light"] ::selection{background:color-mix(in srgb,var(--sky) 45%,transparent)}
 input,textarea{caret-color:var(--sky)} :root[data-mode="light"] input{caret-color:var(--ink)}
 html,body{overscroll-behavior:none}
-html{touch-action:manipulation}   /* no double-tap zoom when tapping the board quickly */
+/* No double-tap zoom on things you tap quickly. Only on those: a page-wide touch-action stops the
+   iOS Home Screen app from opening the keyboard for text fields. Text fields get touch-action:auto. */
+.board,.boardwrap,.btn,.chip,.tile,.slot,.tabbar button,.seg button,.pc,.dd-btn,.cam-pill{touch-action:manipulation}
+input,textarea,select,.input{touch-action:auto}
+/* iOS 26 Home Screen apps can lift a bottom-fixed bar on short pages; a root height that covers the status bar keeps it down */
+html{min-height:calc(100% + env(safe-area-inset-top,0px))}
+body{min-height:100vh;min-height:100dvh}
 .opt[hidden]+.opt{border-top:0}
 body{-webkit-tap-highlight-color:transparent;font-variant-numeric:tabular-nums}
 /* no text selection on things you tap (not on the page as a whole: iOS then blocks typing in fields) */
@@ -409,7 +415,7 @@ body{-webkit-tap-highlight-color:transparent;font-variant-numeric:tabular-nums}
    and iOS Safari then refuses to focus the field at all. */
 input,textarea,.input input{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default;cursor:text}
 /* plain, native-behaving text fields that fill their whole box (so a tap anywhere on the box lands on the field) */
-.input input{all:revert;-webkit-appearance:none;appearance:none;flex:1;min-width:0;align-self:stretch;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;border-radius:0;
+.input input{all:revert;-webkit-appearance:none;appearance:none;flex:1 1 0;width:0;min-width:0;align-self:stretch;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;border-radius:0;
   font:inherit;font-size:16px;line-height:normal;color:var(--text);caret-color:var(--sky)}
 .input input::placeholder{color:var(--faint);opacity:1}
 table{min-width:0}
