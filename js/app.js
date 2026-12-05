@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.9.8';
+  const VERSION = '0.9.9';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1146,29 +1146,61 @@
      Oche then offers its own keys for names and camera codes. */
   const STANDALONE = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
   function openKeys(o) {
-    // o: { title, value, max, code (A-Z0-9 only, upper case), done(value) }
-    let val = (o.value || '').slice(0, o.max || 24), caps = !val;
-    const rows = o.code ? ['1234567890', 'QWERTYUP', 'ASDFGHJKM', 'ZXCVBN'] : ['1234567890', 'qwertyuiopå', 'asdfghjklöä', 'zxcvbnm'];
-    const keyHtml = (ch) => `<button type="button" data-k="${ch}">${o.code ? ch : ch.toUpperCase()}</button>`;
-    const html = `<h3 id="sheetTitle">${esc(o.title)}</h3><div class="keys-show${o.code ? ' code' : ''}" id="kShow"></div>
-      <div class="keys">${rows.map(r => `<div class="kr">${[...r].map(keyHtml).join('')}</div>`).join('')}
-      <div class="kr">${o.code ? '' : '<button type="button" class="w5" data-k=" ">Space</button>'}<button type="button" class="w3" data-k="del" aria-label="Delete">⌫</button><button type="button" class="w3 go" data-k="ok">Done</button></div></div>`;
-    openSheet(html, sh => {
-      const show = () => { $('#kShow', sh).innerHTML = esc(val) + '<span class="caret"></span>'; };
-      show();
-      sh.querySelectorAll('.keys button').forEach(b => b.addEventListener('click', () => {
-        const k = b.dataset.k;
-        if (k === 'ok') { closeSheet(); o.done(val.trim()); return; }
-        if (k === 'del') val = val.slice(0, -1);
-        else if (val.length < (o.max || 24)) {
-          let ch = o.code ? k.toUpperCase() : k;
-          if (!o.code && (val === '' || val.endsWith(' '))) ch = ch.toUpperCase();   // names: capital at the start of each word
-          if (!(k === ' ' && (val === '' || val.endsWith(' ')))) val += ch;
+    // o: { title, value, max, code (A-Z0-9 only, upper case), done(value) } — laid out like the iPhone's Swedish keyboard
+    let val = (o.value || '').slice(0, o.max || 24), page = 'abc';
+    let shift = o.code || val === '' || val.endsWith(' ');
+    const SHIFT = '<svg viewBox="0 0 24 24"><path d="M12 4 3.5 13H8v7h8v-7h4.5Z"/></svg>';
+    const DEL = '<svg viewBox="0 0 24 24"><path d="M9 5h11v14H9l-6-7Z"/><path d="m12 9 5 6m0-6-5 6"/></svg>';
+    const letters = ['qwertyuiopå', 'asdfghjklöä', 'zxcvbnm'];
+    const nums = ['1234567890', '-/:;()&@"', ".,?!'"];
+    const render = () => {
+      const kb = $('#kb', sheet); if (!kb) return;
+      const L = (ch) => { const t = shift ? ch.toUpperCase() : ch, dis = o.code && /[åäö]/.test(ch);
+        return `<button type="button" data-k="${ch}" class="${dis ? 'dis' : ''}" aria-label="${t}">${t}</button>`; };
+      let h;
+      if (page === 'abc') {
+        h = `<div class="kr">${[...letters[0]].map(L).join('')}</div><div class="kr">${[...letters[1]].map(L).join('')}</div>
+          <div class="kr"><button type="button" class="fn s3${shift ? ' on' : ''}" data-k="shift" aria-label="Shift" aria-pressed="${shift}">${SHIFT}</button><span class="gap"></span>${[...letters[2]].map(L).join('')}<span class="gap"></span><button type="button" class="fn s3" data-k="del" aria-label="Delete">${DEL}</button></div>`;
+      } else {
+        const N = (ch) => `<button type="button" data-k="${ch.replace('"', '&quot;')}" aria-label="${ch.replace('"', '&quot;')}"${o.code && !/[0-9]/.test(ch) ? ' class="dis"' : ''}>${esc(ch)}</button>`;
+        h = `<div class="kr n10">${[...nums[0]].map(N).join('')}</div><div class="kr n10">${[...nums[1]].map(N).join('')}<span class="gap"></span><span class="gap"></span></div>
+          <div class="kr n10"><span class="gap"></span><span class="gap"></span><span class="gap"></span>${[...nums[2]].map(N).join('').replace(/<button /g, '<button style="grid-column:span 2" ')}<span class="gap"></span><span class="gap"></span><button type="button" class="fn s3" data-k="del" aria-label="Delete">${DEL}</button></div>`;
+      }
+      h += `<div class="kr"><button type="button" class="fn s3" data-k="page">${page === 'abc' ? '123' : 'ABC'}</button>${o.code ? '<span class="gap"></span>'.repeat(13) : '<button type="button" class="s13" data-k=" " style="font-size:17px">space</button>'}<button type="button" class="fn s6" data-k="ok">done</button></div><div class="pop" id="kPop"></div>`;
+      kb.innerHTML = h;
+    };
+    const show = () => { const el = $('#kShow', sheet); if (el) el.innerHTML = esc(val) + '<span class="caret"></span>'; };
+    const press = (k) => {
+      if (k === 'ok') { closeSheet(); o.done(val.trim()); return; }
+      if (k === 'page') { page = page === 'abc' ? '123' : 'abc'; render(); return; }
+      if (k === 'shift') { if (!o.code) { shift = !shift; render(); } return; }
+      if (k === 'del') { val = val.slice(0, -1); if (!o.code) shift = val === '' || val.endsWith(' '); render(); show(); return; }
+      if (val.length >= (o.max || 24)) return;
+      if (k === ' ') { if (val && !val.endsWith(' ')) val += ' '; }
+      else val += o.code || shift ? k.toUpperCase() : k;
+      if (!o.code) shift = val.endsWith(' ');   // capital at the start of each word, then lower case
+      if (k !== ' ' && page === '123' && !o.code) page = 'abc';
+      render(); show();
+    };
+    openSheet(`<h3 id="sheetTitle">${esc(o.title)}</h3><div class="keys-show${o.code ? ' code' : ''}" id="kShow"></div><div class="kb" id="kb"></div>`, sh => {
+      render(); show();
+      const kb = $('#kb', sh); let rep = null, repT = null;
+      const stop = () => { clearTimeout(repT); clearInterval(rep); rep = repT = null; const p = $('#kPop', sh); if (p) p.style.visibility = 'hidden'; };
+      kb.addEventListener('pointerdown', e => {
+        const b = e.target.closest('button'); if (!b || b.classList.contains('dis')) return;
+        e.preventDefault(); const k = b.dataset.k;
+        const r = b.getBoundingClientRect(), kr = kb.getBoundingClientRect(), label = b.textContent;
+        press(k);
+        // letter preview above the key, like the iPhone (drawn after the keys are redrawn)
+        if (k.length === 1 && k !== ' ') {
+          const p = $('#kPop', sh);
+          if (p) { p.textContent = label; p.style.left = (r.left - kr.left + r.width / 2) + 'px'; p.style.top = (r.top - kr.top + 4) + 'px'; p.style.visibility = 'visible'; }
         }
-        show();
-      }));
+        if (k === 'del') repT = setTimeout(() => { rep = setInterval(() => press('del'), 90); }, 450);   // hold to keep deleting
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => kb.addEventListener(ev, stop));
+      kb.addEventListener('click', e => e.preventDefault());
     });
-    void caps;
   }
   // Hook a text field: use Oche's keys when chosen, or when the iPhone keyboard did not appear
   function keysFor(inp, o) {

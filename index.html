@@ -645,12 +645,24 @@ body.cam-role .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .keys-show.code{letter-spacing:.25em}
 .keys-show .caret{display:inline-block;width:2px;height:1.1em;background:var(--sky);margin-left:2px;animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
-.keys{display:flex;flex-direction:column;gap:6px;-webkit-user-select:none;user-select:none}
-.keys .kr{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:5px}
-.keys button{appearance:none;border:1px solid var(--line);background:var(--chip);color:var(--text);font:inherit;font-size:17px;height:46px;border-radius:9px;display:flex;align-items:center;justify-content:center;line-height:1;padding:0;touch-action:manipulation;cursor:pointer}
-.keys button:active{background:var(--line-strong)}
-.keys button.w2{grid-column:span 2}.keys button.w3{grid-column:span 3}.keys button.w5{grid-column:span 5}
-.keys button.go{background:var(--sky);color:var(--ink);border-color:transparent;font-weight:500}
+.kb{--kb-bg:#2B2B2B;--kb-key:#6B6B6B;--kb-fn:#464646;--kb-txt:#FFFFFF;--kb-shift:#D8D8D8;--kb-shadow:rgba(0,0,0,.45);
+  margin:8px -20px calc(-24px - env(safe-area-inset-bottom,0px));padding:10px 4px calc(10px + env(safe-area-inset-bottom,0px));background:var(--kb-bg);
+  display:flex;flex-direction:column;gap:11px;-webkit-user-select:none;user-select:none;touch-action:manipulation;position:relative}
+:root[data-mode="light"] .kb{--kb-bg:#D1D3D9;--kb-key:#FFFFFF;--kb-fn:#ABB0BA;--kb-txt:#000000;--kb-shift:#FFFFFF;--kb-shadow:rgba(0,0,0,.3)}
+.kb .kr{display:grid;grid-template-columns:repeat(22,minmax(0,1fr));gap:0 6px;padding:0 2px}
+.kb .kr.n10{grid-template-columns:repeat(20,minmax(0,1fr))}
+.kb button{appearance:none;border:0;margin:0;padding:0;height:44px;border-radius:7px;background:var(--kb-key);color:var(--kb-txt);box-shadow:0 1px 0 var(--kb-shadow);
+  font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;font-size:24px;font-weight:400;line-height:1;display:flex;align-items:center;justify-content:center;grid-column:span 2;cursor:pointer;touch-action:manipulation}
+.kb button.fn{background:var(--kb-fn);font-size:17px}
+.kb button.s3{grid-column:span 3}.kb button.s5{grid-column:span 5}.kb button.s6{grid-column:span 6}.kb button.s13{grid-column:span 13}.kb button.s14{grid-column:span 14}
+.kb .gap{grid-column:span 1}
+.kb button.on{background:var(--kb-shift);color:#000}
+.kb button.dis{opacity:.35;pointer-events:none}
+.kb button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.kb button.on svg{fill:#000;stroke:#000}
+.kb button:active{filter:brightness(1.35)}
+.kb .pop{position:absolute;pointer-events:none;width:52px;height:60px;border-radius:9px;background:var(--kb-key);color:var(--kb-txt);box-shadow:0 2px 8px rgba(0,0,0,.4);
+  display:flex;align-items:center;justify-content:center;font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;font-size:34px;transform:translate(-50%,-100%);visibility:hidden}
 .dim{position:fixed;inset:0;z-index:90;background:#000;display:flex;align-items:center;justify-content:center;text-align:center;color:#6a6a6a}
 .dim div{display:flex;flex-direction:column;gap:8px;font-size:14px}
 .dim b{font-weight:400;font-size:18px;color:#8a8a8a}
