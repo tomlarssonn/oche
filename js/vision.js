@@ -1001,7 +1001,26 @@
   // 1) follow the dart's line further towards the board with a more sensitive test;
   // 2) if the dart still looks far too short and its far end is wide (a flight), place the tip one dart length from the flight.
   Vision.prototype.refineTip = function (F, tip, nd, thr, W, H, blob) {
-    const pxPerMm = nd ? nd.len / 40 : 0, dir = tip.dir;
+    const pxPerMm = nd ? nd.len / 40 : 0;
+    // The dart's line: the flights are big and often angled, so fit the line to the front half (barrel and shaft) only
+    let dir = tip.dir;
+    if (blob && dir && tip.len > 30 && !(this.trace || {}).noAxisFit) {
+      const w = this.geo.roi.w; let n = 0, mx = 0, my = 0; const P = [];
+      for (let i = 0; i < blob.length; i++) { const x = blob[i] % w, y = (blob[i] - x) / w, b = -((x - tip.x) * dir.x + (y - tip.y) * dir.y);
+        if (b >= 0 && b <= tip.len * 0.5) { P.push(x, y); mx += x; my += y; n++; } }
+      if (n >= 30) { mx /= n; my /= n; let sxx = 0, syy = 0, sxy = 0;
+        for (let i = 0; i < P.length; i += 2) { const dx = P[i] - mx, dy = P[i + 1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+        const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy); let ux = Math.cos(ang), uy = Math.sin(ang);
+        const l1 = (sxx + syy) / 2 + Math.sqrt(((sxx - syy) / 2) ** 2 + sxy * sxy), l2 = (sxx + syy) / 2 - Math.sqrt(((sxx - syy) / 2) ** 2 + sxy * sxy);
+        if (ux * dir.x + uy * dir.y < 0) { ux = -ux; uy = -uy; }
+        // only when the front half is clearly a line, and not far off the first guess
+        if (l2 > 0 && l1 / l2 > 9 && ux * dir.x + uy * dir.y > Math.cos(15 * Math.PI / 180)) {
+          // the line goes through the front half's centre: move the tip onto it
+          const t0 = (tip.x - mx) * ux + (tip.y - my) * uy; dir = { x: ux, y: uy };
+          tip = Object.assign({}, tip, { dir, x: mx + ux * t0, y: my + uy * t0 });
+        }
+      }
+    }
     const out = { x: tip.x, y: tip.y, how: 'seen', raw: { x: tip.x, y: tip.y } };
     if (!dir || !pxPerMm) return out;
     const TR = this.trace || {};
@@ -1096,7 +1115,7 @@
     let sh = -1; for (let k = 0; k < span * 0.5; k++) if (width(k) >= 0.55 * Wb && width(k + 1) >= 0.55 * Wb) { sh = k; break; }
     if (sh < 0) return null;
     const ox = g.roi.x, oy = g.roi.y, B = [tip.x + ax * sh + ox, tip.y + ay * sh + oy];
-    const seen = Math.hypot(out.x + ox - B[0], out.y + oy - B[1]);
+    let seen = Math.hypot(out.x + ox - B[0], out.y + oy - B[1]);
     // the plane through the camera and the dart's line in the picture; the dart's direction is the board normal turned into it
     const D1 = cam.ray(B[0], B[1]), D2 = cam.ray(B[0] + ax * 20, B[1] + ay * 20);
     let n = [D1[1] * D2[2] - D1[2] * D2[1], D1[2] * D2[0] - D1[0] * D2[2], D1[0] * D2[1] - D1[1] * D2[0]]; const nl = Math.hypot(...n); if (!nl) return null; n = n.map(v => v / nl);
@@ -1118,6 +1137,12 @@
     const lamB = (P * u[2] - C[2]) / D1[2], wExp = cam.f * 6.5 / lamB;
     if (!(Wb >= 0.55 * wExp)) return null;
     if (Wb > 2.4 * wExp) return { hidden: true };     // far wider than a barrel: we only see the flights
+    // A dark barrel on a black segment barely differs from the board pixel by pixel, so the changed area can stop
+    // part-way along the barrel. Averaged over the barrel's width it still stands out: follow it to its real front.
+    if (!TR.noBarrelExt && this.cur) {
+      const bext = this.barrelExt(B[0] - ox, B[1] - oy, ax, ay, Wb);
+      if (bext >= seen + 3) { B[0] -= ax * bext; B[1] -= ay * bext; out.x = B[0] - ox; out.y = B[1] - oy; out.how = 'traced'; seen = 0; }
+    }
     const far = tip.far ? (tip.far.x - tip.x) * ax + (tip.far.y - tip.y) * ay - sh : 0;   // barrel front to the flights' end, px
     const res = { barrel: { x: B[0] - ox, y: B[1] - oy }, pointPx: e.len, pointSeen: seen / e.len, restPx: far };
     // Is the board dark where the line stopped? On a light segment the point shows clearly, so the traced end is the tip.
@@ -1193,6 +1218,31 @@
   // Only the flights are in view (the rest is behind another dart, or out of the picture). The flights' outline says
   // little about the dart's direction, so use how darts sit at that spot instead: tipped up a little from the board's
   // normal, one dart length (learned) from the back of the flights to the tip.
+  // How far the barrel goes on past (bx, by) towards the tip (ROI px): compare the frame with the reference over the
+  // barrel's width, against the board just beside it. Needs signal off the centre line too, so the thin point doesn't count.
+  Vision.prototype.barrelExt = function (bx, by, ax, ay, Wb) {
+    const g = this.geo, w = g.roi.w, h = g.roi.h, F = this.cur, R = this.ref, sx = -ay, sy = ax;
+    const hw = Math.max(2, Math.round(Wb * 0.3)), side = Wb * 0.9 + 4;
+    const band = (t, off) => { let sm = 0, n = 0;
+      for (let q = -hw; q <= hw; q++) { const x = Math.round(bx - ax * t + sx * (off + q)), y = Math.round(by - ay * t + sy * (off + q));
+        if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue; sm += F[y * w + x] - R[y * w + x]; n++; }
+      return n ? sm / n : null; };
+    // profile along the dart line from the end of the changed area, minus the board beside the line
+    const N = 60, p = [];
+    for (let t = 1; t <= N; t++) { const m = band(t, 0); if (m == null) break; const c1 = band(t, side) || 0, c2 = band(t, -side) || 0; p.push(m - (c1 + c2) / 2); }
+    if (p.length < 8) return 0;
+    // skip the first few pixels (the edge of the changed area itself); the dart is lighter or darker than the board
+    const sg = Math.sign(p[3] + p[4] + p[5]) || 1, q = p.map(v => v * sg);
+    // the barrel ends where the signal drops to the board's level and stays there, after a steady stretch of dart
+    let bk = 0, run = 0, sum = 0;
+    for (let t = 3; t < q.length - 4; t++) {
+      const after = (q[t] + q[t + 1] + q[t + 2] + q[t + 3]) / 4;
+      if (run >= 3 && sum / run >= 3 && after <= Math.max(1, sum / run * 0.25)) { bk = t; break; }
+      sum += q[t]; run++;
+      if (run >= 4 && sum / run < 2) break;             // no steady dart signal here
+    }
+    return bk;
+  };
   // How darts sit in the board: the median of learned directions, or the normal tipped up 15 degrees
   Vision.prototype.dartDir = function () {
     const TR = this.trace || {}, Sm = this.dirSamples || [];
