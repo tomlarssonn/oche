@@ -400,6 +400,8 @@ html{scrollbar-color:var(--sb-thumb) var(--bg)}
 :root[data-mode="light"] ::selection{background:color-mix(in srgb,var(--sky) 45%,transparent)}
 input,textarea{caret-color:var(--sky)} :root[data-mode="light"] input{caret-color:var(--ink)}
 html,body{overscroll-behavior:none}
+html{touch-action:manipulation}   /* no double-tap zoom when tapping the board quickly */
+.opt[hidden]+.opt{border-top:0}
 body{-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;font-variant-numeric:tabular-nums}
 input{-webkit-user-select:text;user-select:text}
 table{min-width:0}
@@ -474,6 +476,7 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4}
 .chip[aria-pressed="true"]{background:var(--text);color:var(--bg);border-color:transparent}
 .chip .x{width:16px;height:16px;opacity:.6}
+#roster.editing .chip{border-color:color-mix(in srgb,var(--coral) 55%,transparent)}
 .order{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
 .order li{display:flex;align-items:center;gap:12px;height:48px;padding:0 6px 0 14px;border:1px solid var(--line);border-radius:12px;background:var(--chip);font-size:15px}
 .order li .dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
@@ -748,8 +751,9 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         <div class="card overflow"><div class="body" id="ruleOpts" style="padding-block:8px"></div></div>
       </div>
       <div>
-        <div class="sub">Players <small id="pcount"></small></div>
+        <div class="sub"><span>Players <small id="pcount"></small></span><button class="btn ghost sm" type="button" id="editRoster" aria-pressed="false" hidden>Edit list</button></div>
         <div class="card overflow"><div class="body">
+          <p class="notice warn" id="editNote" hidden style="margin:0 0 12px"><svg class="i"><use href="#i-trash"/></svg><span>Tap a name to remove it from the list. Tap Done when you are finished.</span></p>
           <div class="chips" id="roster"></div>
           <ol class="order" id="order"></ol>
           <form class="add" id="addForm" autocomplete="off">
@@ -876,6 +880,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         <div class="sub">App</div>
         <div class="card"><div class="body" style="padding-block:8px">
           <div class="opt"><div>Caller<small>Reads scores out loud</small></div><input type="checkbox" class="tgl" id="setVoice" aria-label="Caller"></div>
+          <div class="opt stackopt"><div>Caller voice<small>On iPhone and iPad the best match is “Arthur”: download it for free in Settings → Accessibility → Spoken Content → Voices → English → Arthur (Enhanced). “Daniel” is built in.</small></div><div class="row" style="flex-wrap:nowrap"><div id="voicePick" style="flex:1;min-width:0"></div><button class="btn ghost" type="button" id="voiceTest" style="height:42px">Test</button></div></div>
           <div class="opt"><div>Keep the screen on<small>During games</small></div><input type="checkbox" class="tgl" id="setAwake" aria-label="Keep the screen on"></div>
           <div class="opt"><div>Back up data<small>Save players, games and calibration as a file</small></div><button class="btn ghost sm" id="exportBtn" type="button"><svg class="i"><use href="#i-download"/></svg>Export</button></div>
           <div class="opt"><div>Restore a backup<small>Replaces what is on this phone</small></div><label class="btn ghost sm" style="margin:0;color:var(--text)"><svg class="i"><use href="#i-upload"/></svg>Import<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>

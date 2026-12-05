@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.9.0';
+  const VERSION = '0.9.2';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,6 +50,9 @@
     (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() =>
       requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('no-anim'))));
   })();
+
+  /* ---------- if something breaks, say so on screen (helps when testing on the phone) ---------- */
+  window.addEventListener('error', e => { try { toast('Something went wrong: ' + (e.message || 'unknown error')); } catch (x) { } });
 
   /* ---------- small UI helpers ---------- */
   let ddSeq = 0;
@@ -102,10 +105,39 @@
   scrim.addEventListener('click', e => { if (e.target === scrim && !scrim.dataset.lock) closeSheet(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && scrim.classList.contains('on') && !scrim.dataset.lock) closeSheet(); });
 
-  function speak(text) {
-    if (!settings.voice || !('speechSynthesis' in window)) return;
-    try { const u = new SpeechSynthesisUtterance(text); u.lang = 'en-GB'; u.rate = 1; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) { }
+  /* Caller: a British male voice, a little slower and deeper, like a darts MC.
+     iPhone voices: "Arthur" (best, a free download in Settings) or "Daniel" (built in). */
+  const MALE = /arthur|daniel|oliver|malcolm|gordon|george|harry|james|thomas|rocko|reed|fred|aaron|alex\b|male/i;
+  function englishVoices() {
+    if (!('speechSynthesis' in window)) return [];
+    return speechSynthesis.getVoices().filter(v => /^en[-_]/i.test(v.lang));
   }
+  function pickVoice() {
+    const vs = englishVoices(); if (!vs.length) return null;
+    if (settings.voiceName) { const v = vs.find(x => x.name === settings.voiceName); if (v) return v; }
+    const gb = vs.filter(v => /GB/i.test(v.lang));
+    const rank = (v) => (/enhanced|premium/i.test(v.name) || v.localService === false ? 0 : 1) + (/arthur/i.test(v.name) ? -2 : 0);
+    const male = (list) => list.filter(v => MALE.test(v.name)).sort((a, b) => rank(a) - rank(b))[0];
+    return male(gb) || male(vs) || gb[0] || vs[0];
+  }
+  function speak(text, o) {
+    if (!settings.voice || !('speechSynthesis' in window)) return;
+    o = o || {};
+    try {
+      const u = new SpeechSynthesisUtterance(text), v = pickVoice();
+      if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-GB';
+      u.rate = o.rate || 0.92; u.pitch = o.pitch || 0.88;
+      if (!o.queue) speechSynthesis.cancel(); speechSynthesis.speak(u);
+    } catch (e) { }
+  }
+  // Scores the way a caller says them
+  function callScore(t) {
+    if (t === 180) speak('One hundred... and eighty!', { rate: 0.78, pitch: 0.85 });
+    else if (t === 0) speak('No score');
+    else if (t >= 100) speak(String(t), { rate: 0.86 });
+    else speak(String(t));
+  }
+  if ('speechSynthesis' in window) speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', () => { if (view === 'camera') renderVoicePick(); });
   let wakeLock = null;
   async function keepAwake(on) {
     try {
@@ -287,8 +319,11 @@
     picked = picked.filter(id => roster.some(p => p.id === id));
     const r = $('#roster');
     r.innerHTML = roster.length ? roster.map(p => `<button class="chip" type="button" data-id="${p.id}" aria-pressed="${picked.includes(p.id)}" title="${esc(p.name)}"><span>${esc(p.name)}</span>${rosterEdit ? `<svg class="i x" aria-label="Delete"><use href="#i-close"/></svg>` : ''}</button>`).join('')
-      + `<button class="chip" type="button" id="editRoster" aria-pressed="false"><span>${rosterEdit ? 'Done' : 'Edit'}</span></button>`
       : '<p class="empty" style="padding:4px 0;margin:0;text-align:left">No players yet — add the first one below</p>';
+    r.classList.toggle('editing', rosterEdit);
+    $('#editNote').hidden = !rosterEdit;
+    const eb = $('#editRoster'); eb.hidden = !roster.length; eb.textContent = rosterEdit ? 'Done' : 'Edit list'; eb.setAttribute('aria-pressed', String(rosterEdit));
+    $('#addForm').hidden = rosterEdit;
     $$('#roster .chip[data-id]').forEach(c => c.onclick = () => {
       const id = c.dataset.id;
       if (rosterEdit) { const p = roster.find(x => x.id === id), i = roster.indexOf(p); roster.splice(i, 1); store.set('roster', roster); renderPlayers();
@@ -297,7 +332,7 @@
       else if (picked.length < 8) picked.push(id); else toast('8 players at most');
       renderPlayers();
     });
-    const er = $('#editRoster'); if (er) er.onclick = () => { rosterEdit = !rosterEdit; renderPlayers(); };
+
     const ol = $('#order');
     ol.innerHTML = picked.map((id, i) => { const p = roster.find(x => x.id === id);
       return `<li><i class="dot" style="background:${COLORS[i]}"></i><span title="${esc(p.name)}">${esc(p.name)}</span>${i ? `<button class="btn ghost icon" type="button" data-up="${i}" aria-label="Move ${esc(p.name)} up"><svg class="i" style="transform:rotate(90deg)"><use href="#i-chevron-left"/></svg></button>` : ''}<button class="btn ghost icon" type="button" data-rm="${id}" aria-label="Take ${esc(p.name)} out"><svg class="i"><use href="#i-close"/></svg></button></li>`; }).join('');
@@ -305,6 +340,7 @@
     $$('[data-up]', ol).forEach(b => b.onclick = () => { const i = +b.dataset.up; [picked[i - 1], picked[i]] = [picked[i], picked[i - 1]]; renderPlayers(); });
     $('#pcount').textContent = picked.length ? `${picked.length} playing` : '';
   }
+  $('#editRoster').addEventListener('click', () => { rosterEdit = !rosterEdit; renderPlayers(); });
   $('#addForm').addEventListener('submit', e => {
     e.preventDefault();
     const inp = $('#newName'), name = inp.value.trim().replace(/\s+/g, ' ');
@@ -452,11 +488,11 @@
   /* Game screens fill the visible height exactly (no scrolling) */
   function fitPlay() {
     const r = document.documentElement, top = document.querySelector('header').getBoundingClientRect().bottom;
-    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    // the layout height, not the visible part: zooming in must not squeeze the game screen
+    const vh = document.documentElement.clientHeight || window.innerHeight;
     r.style.setProperty('--vh', vh + 'px'); r.style.setProperty('--top', Math.max(0, top) + 'px');
   }
   ['resize', 'orientationchange'].forEach(ev => window.addEventListener(ev, () => { fitPlay(); setTimeout(fitPlay, 350); }));
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', fitPlay);
 
   /* ======================= MATCH ======================= */
   function startMatch(game) {
@@ -541,8 +577,8 @@
     const g = play.game, name = (k) => g.players[k].name;
     evs.forEach(e => {
       if (e.type === 'bust') { banner('Bust', `${name(e.player)} stays on ${S.rem[e.player]}`, 'bust'); speak('Bust'); }
-      if (e.type === 'leg') { banner(`${name(e.player)} wins the leg`, `Checkout ${e.checkout} · ${e.darts} darts`); speak(`Game shot, and the leg, ${name(e.player)}`); }
-      if (e.type === 'set') { banner(`${name(e.player)} wins the set`, `Checkout ${e.checkout}`); speak(`Game shot, and the set, ${name(e.player)}`); }
+      if (e.type === 'leg') { banner(`${name(e.player)} wins the leg`, `Checkout ${e.checkout} · ${e.darts} darts`); speak(`Game shot! And the leg... ${name(e.player)}`, { rate: 0.85 }); }
+      if (e.type === 'set') { banner(`${name(e.player)} wins the set`, `Checkout ${e.checkout}`); speak(`Game shot! And the set... ${name(e.player)}`, { rate: 0.85 }); }
       if (e.type === 'killer') { banner(`${name(e.player)} is a killer`); speak(`${name(e.player)} is a killer`); }
       if (e.type === 'life' && e.by !== e.player) speak(`${name(e.player)} loses ${e.n > 1 ? e.n + ' lives' : 'a life'}`);
       if (e.type === 'progress') speak(String(e.n));
@@ -550,7 +586,7 @@
       if (e.type === 'out') banner(`${name(e.player)} is out`, '', 'bust');
     });
     if (g.type === 'x01' && turnEnded && !evs.some(e => e.type === 'bust' || e.type === 'leg' || e.type === 'set' || e.type === 'match')) {
-      const t = S.lastTurn.total; speak(t === 0 ? 'No score' : String(t)); if (t === 180) banner('180!', name(S.lastTurn.player));
+      const t = S.lastTurn.total; callScore(t); if (t === 180) banner('180!', name(S.lastTurn.player));
     }
   }
   function announceNext(S) {
@@ -580,7 +616,7 @@
       darts: g.darts.map(d => { const o = { s: d.seg, m: d.mult }; if (d.x != null) { o.x = Math.round(d.x * 10) / 10; o.y = Math.round(d.y * 10) / 10; } if (d.src === 'cam') o.c = 1; return o; }), winner: S.winner };
     history.unshift(rec); store.set('history', history); store.del('current');
     setTimeout(() => showResult(rec), 900);
-    speak(`Game shot, and the match, ${g.players[S.winner].name}`);
+    speak(`Game shot! And the match... ${g.players[S.winner].name}`, { rate: 0.82 });
   }
   function showResult(rec) {
     const g = fromRec(rec), S = O.replay(g);
@@ -721,7 +757,7 @@
   function enterCamera() {
     mountVideo($('#stage'));
     $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize; renderDartLen();
-    renderSnaps();
+    renderSnaps(); renderVoicePick();
     $('#setVoice').checked = settings.voice; $('#setAwake').checked = settings.awake;
     $('#ver').textContent = `Oche ${VERSION} · ` + (ROLE === 'solo' ? 'everything stays on this device' : 'darts and video go directly between your devices');
     $('#camStart').textContent = ROLE === 'board' ? 'Connect to camera' : 'Start camera';
@@ -912,6 +948,15 @@
     if (view === 'camera') { cam.pts = r.cal.pts.map(p => p.slice()); drawOverlay(); }
     const mo = $('#miniOv'); if (mo && miniOn) drawOverlay(mo, false);
   });
+  function renderVoicePick() {
+    const box = $('#voicePick'); if (!box) return;
+    const vs = englishVoices();
+    if (!vs.length) { box.innerHTML = '<div class="faint" style="font-size:13px;line-height:42px">No English voices found on this device</div>'; return; }
+    const auto = pickVoice(), opts = [{ v: '', t: `Automatic (${settings.voiceName ? 'best male voice' : auto ? auto.name : '—'})` }]
+      .concat(vs.slice().sort((a, b) => (MALE.test(b.name) - MALE.test(a.name)) || a.name.localeCompare(b.name)).map(v => ({ v: v.name, t: `${v.name} · ${v.lang.replace('_', '-')}` })));
+    box.innerHTML = ''; box.appendChild(dropdown(opts, settings.voiceName || '', v => { settings.voiceName = v || null; saveSettings(); speak('One hundred... and eighty!', { rate: 0.78, pitch: 0.85 }); }));
+  }
+  $('#voiceTest').onclick = () => { const was = settings.voice; settings.voice = true; speak('One hundred... and eighty!', { rate: 0.78, pitch: 0.85 }); settings.voice = was; };
   $('#setVoice').onchange = e => { settings.voice = e.target.checked; saveSettings(); if (settings.voice) speak('Caller on'); };
   $('#setAwake').onchange = e => { settings.awake = e.target.checked; saveSettings(); };
 
