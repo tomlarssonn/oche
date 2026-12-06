@@ -1020,10 +1020,26 @@
         let [x, y] = O.apply(g.Hib, ix, iy);
         if (Math.hypot(x, y) > 235) continue;   // well off the board (a shadow or an arm on the wall, not a dart)
         // Near a wire: look at the real wire in the picture and see which side of it the tip is on (only for a tip we really saw)
+        this._wc = { F, seen: tip.raw || tip };
         if (fin.how === 'traced' || fin.how === 'seen') { try { const wc = this.wireCheck(fin.x, fin.y, x, y); if (wc) { x = wc.x; y = wc.y; fin.wires = wc.wires; fin.flipped = wc.flipped; } } catch (e) { /* keep the calibration's answer */ } }
         // A tip we didn't see can't be on a light segment: a dark steel point would show there. If it was put on a light
         // spot where nothing changed, it is just across the nearest wire, in the dark segment.
         if (fin.how !== 'traced' && fin.how !== 'seen') { try { const dr = this.darkRule(F, fin.x, fin.y, x, y); if (dr) { x = dr.x; y = dr.y; fin.darkRule = true; } } catch (e) { /* keep */ } }
+        // An estimate (the part of the point nobody saw) may not carry the tip across a wire into another number:
+        // crossing needs something seen there. Stay on the side where the dart was last seen.
+        if (fin.how === 'point' && fin.barrel && (this.trace || {}).cross) { try {   // tested: helps as often as it hurts, so off
+          const bE = O.apply(g.Hib, fin.barrel.x + g.roi.x, fin.barrel.y + g.roi.y), sE = O.scoreAt(bE[0], bE[1]), sT = O.scoreAt(x, y);
+          if (sE.seg !== sT.seg || sE.mult !== sT.mult) {
+            let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, px = bE[0] + (x - bE[0]) * m, py = bE[1] + (y - bE[1]) * m, sm = O.scoreAt(px, py); if (sm.seg === sE.seg && sm.mult === sE.mult) lo = m; else hi = m; }
+            // Look just past the wire: if the dart goes on there, something has changed on the other side. If that side
+            // looks exactly like the empty board, the dart stops at the wire, and stays on the side it was seen on.
+            const cx = bE[0] + (x - bE[0]) * lo, cy = bE[1] + (y - bE[1]) * lo, cp = O.apply(g.Hbi, cx, cy), C0 = [cp[0] - g.roi.x, cp[1] - g.roi.y];
+            const S0 = tip.raw || tip;
+            if (!this.beyondWire(F, S0.x, S0.y, C0[0], C0[1])) {
+              const L = Math.hypot(x - bE[0], y - bE[1]), back = L ? Math.max(0, lo - 0.4 / L) : 0;
+              x = bE[0] + (x - bE[0]) * back; y = bE[1] + (y - bE[1]) * back; fin.kept = true;
+            }
+          } } catch (e) { /* keep */ } }
         [x, y] = stdBull(x, y, this.bullR());
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.darkRule ? 'dark' : fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
         darts.push(d);
@@ -1047,6 +1063,34 @@
   // close to a wire, find that wire in the picture taken just before the dart landed (nothing covers it there), fit a
   // line through it right beside the tip, and see which side of the real wire the tip is on.
   const RINGS = [6.35, 15.9, 99, 107, 162, 170];
+  // Does the dart go on past the wire? Changes in the first few pixels beyond the crossing (x1,y1), along the line
+  // from (x0,y0), within a dart's width either side.
+  Vision.prototype.beyondWire = function (F, x0, y0, x1, y1) {
+    const g = this.geo, R = this.ref, w = g.roi.w, h = g.roi.h;
+    let L = Math.hypot(x1 - x0, y1 - y0); if (L < 0.5) return true; const ux = (x1 - x0) / L, uy = (y1 - y0) / L, sx = -uy, sy = ux;
+    let hit = 0, tot = 0;
+    for (let t = 1.5; t <= 7; t += 1) for (const o of [-3, -1.5, 0, 1.5, 3]) {
+      const u = Math.round(x1 + ux * t + sx * o), v = Math.round(y1 + uy * t + sy * o); if (u < 0 || v < 0 || u >= w || v >= h) continue;
+      if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) continue; tot++;
+      let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const r = R[(v + j) * w + u + i]; if (r < mn) mn = r; if (r > mx) mx = r; }
+      const f = F[v * w + u], d = mx - mn < 14 ? Math.abs(f - R[v * w + u]) : (f > mx ? f - mx : f < mn ? mn - f : 0);   // tolerant on edges
+      if (d >= 6) hit++; }
+    return tot > 0 && hit >= 4;
+  };
+  // Longest stretch (px) of light, unchanged board on the way from (x0,y0) to (x1,y1)
+  Vision.prototype.lightGap = function (F, x0, y0, x1, y1) {
+    const g = this.geo, R = this.ref, w = g.roi.w, h = g.roi.h, M = g.mask, n = w * h, vals = [];
+    for (let i = 0; i < n; i += 13) if (M[i]) vals.push(R[i]);
+    vals.sort((a, b) => a - b); const light = vals.length ? vals[Math.floor(vals.length * 0.9)] : 255;
+    const L = Math.hypot(x1 - x0, y1 - y0); let run = 0, best = 0;
+    for (let t = 0.5; t <= L; t += 0.5) {
+      const u = Math.round(x0 + (x1 - x0) * t / L), v = Math.round(y0 + (y1 - y0) * t / L); if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) { run = 0; continue; }
+      let mn = 255, mx = 0, sm = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const r = R[(v + j) * w + u + i]; sm += r; if (r < mn) mn = r; if (r > mx) mx = r; }
+      const f = F[v * w + u], ch = f > mx ? f - mx : f < mn ? mn - f : 0;
+      if (sm / 9 > light * 0.6 && ch < 10) { run += 0.5; if (run > best) best = run; } else run = 0;
+    }
+    return best;
+  };
   Vision.prototype.darkRule = function (F, fx, fy, bx, by) {
     const g = this.geo, R = this.ref, w = g.roi.w, h = g.roi.h, M = g.mask, TR = this.trace || {}; if (!R || TR.noDarkRule) return null;
     const n = w * h, vals = []; for (let i = 0; i < n; i += 13) if (M[i]) vals.push(R[i]);
@@ -1154,6 +1198,14 @@
     // only a tip lying between the calibration's wire and the real wire changes side
     const tipSide = Math.abs(sReal) < 0.35 ? 0 : Math.sign(sReal);
     if (!tipSide || tipSide === Math.sign(sCal) || tipSide === sideCal) return { flip: false, draw };
+    // Crossing the real wire needs the dart to be seen on the other side: changes just past where the dart's line
+    // meets the wire. The other side looking like the empty board means the tip stops at the wire (stays this side).
+    if (this._wc && this._wc.F && !(this.trace || {}).noWireEv) {
+      const s0 = this._wc.seen, t0 = (fx - m0[0]) * ux + (fy - m0[1]) * uy, cx = m0[0] + ux * t0, cy = m0[1] + uy * t0;
+      const back = [cx - px0 * sReal, cy - py0 * sReal];   // the side the dart comes from
+      if (s0 && Math.hypot(s0.x - cx, s0.y - cy) > 0.5 && !this.beyondWire(this._wc.F, s0.x, s0.y, cx, cy)) return { flip: false, draw, held: true };
+      if (!s0 && !this.beyondWire(this._wc.F, back[0], back[1], cx, cy)) return { flip: false, draw, held: true };
+    }
     // the picture says the other side: put the tip just across the wire, keeping it as close as possible
     let nx, ny;
     if (c.type === 'rad') { const along = X * Math.cos(c.t) + Y * Math.sin(c.t); nx = along * Math.cos(c.t) + nrm[0] * tipSide * 0.5; ny = along * Math.sin(c.t) + nrm[1] * tipSide * 0.5; }
@@ -1172,7 +1224,7 @@
     const rec = { at: Date.now(), label: O.label(d), how: d.how, wire: d.wire, x: d.x, y: d.y, crop: { x: x0, y: y0, w: cw, h: ch }, roi: g.roi, W: this.W, H: this.H,
       cal: this.cal && { pts: this.cal.pts, bullR: this.cal.bullR || null, landscape: this.cal.landscape }, thr, minPx, maxPx, lens: this.lenSamples || [], refDarts: this.refDarts || [],
       ref: b64r(crop(R, 3)), cur: b64r(crop(F, 3)), turn: this.prevTurn ? b64r(crop(this.prevTurn, 1)) : null };
-    this.records = (this.records || []).concat([rec]).slice(-9);
+    this.records = (this.records || []).concat([rec]).slice(this.keepAll ? -1000 : -9);
   };
   // Pixel position in the stabilised ROI -> position in the current camera frame (processing size)
   Vision.prototype.toFrame = function (x, y) {
@@ -1463,7 +1515,8 @@
         // tolerant: against the lightest and darkest of the 3x3 around it in the reference, so an edge between a
         // black and a light segment that is a fraction of a pixel off doesn't count as a dart
         let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const r = R[(y + j) * w + x + i]; if (r < mn) mn = r; if (r > mx) mx = r; }
-        const f = F[y * w + x]; sm += f > mx ? f - mx : f < mn ? f - mn : 0; n++; }
+        // flat board (e.g. black under a black barrel): plain difference, so faint signal stays
+        const f = F[y * w + x]; sm += (mx - mn < 14 && (this.trace || {}).plainBarrel) ? f - R[y * w + x] : (f > mx ? f - mx : f < mn ? f - mn : 0); n++; }
       return n ? sm / n : null; };
     // profile along the dart line from the end of the changed area, minus the board beside the line
     const N = 60, p = [];
