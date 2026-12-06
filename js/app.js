@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.6';
+  const VERSION = '0.10.7';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -942,7 +942,7 @@
   vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
   function renderSnaps() {
     const box = $('#snapBox'); box.hidden = !snaps.length;
-    $('#snaps').innerHTML = snaps.map(sn => `<figure class="snap"><img src="${sn.url}" alt="Detected ${esc(sn.label)}"><figcaption><b>${esc(sn.label)}</b><span>${HOW[sn.how] || esc(sn.how)}${sn.wire === 'moved' ? ' · wire moved' : sn.wire === 'checked' ? ' · wire ok' : ''}${vision.count > 1 && sn.cam ? ' · cam ' + sn.cam : ''}</span></figcaption></figure>`).join('');
+    $('#snaps').innerHTML = snaps.map(sn => `<figure class="snap"><img src="${sn.url}" alt="Detected ${esc(sn.label)}"><figcaption><b>${esc(sn.label)}</b><span>${HOW[sn.how] || esc(sn.how)}${sn.wire === 'moved' ? ' · wire moved' : sn.wire === 'checked' ? ' · wire ok' : sn.wire === 'dark' ? ' · moved to dark side' : ''}${vision.count > 1 && sn.cam ? ' · cam ' + sn.cam : ''}</span></figcaption></figure>`).join('');
   }
   $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
   $('#rebase').onclick = () => {
