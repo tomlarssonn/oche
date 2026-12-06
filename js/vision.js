@@ -1490,9 +1490,11 @@
     if (ext < 3) ext = 0;
     res.faint = ext;
     const total = seen + ext;
+    if (TR.dbgPF) console.log('PF', JSON.stringify({seen:+seen.toFixed(1), elen:+e.len.toFixed(1), dark, endDark, con:res.contrast, ext, how: out.how, light}));
     if (seen >= e.len) return ext > 0 ? Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' }) : res;
     if (ext > 0) {
       // followed the point further on: that's the tip, unless it's still clearly short of a whole point
+      if (!TR.noFullDark && dark && total < e.len) return Object.assign(res, { x: out.x - ax * (e.len - seen), y: out.y - ay * (e.len - seen), how: 'traced' });
       if (total >= 0.6 * e.len) return Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' });
     } else if (dark ? seen >= 0.75 * e.len : seen >= 0.9 * e.len) {
       // nothing more to see: most of the point is in view, so it really ends there (e.g. right at a wire)
@@ -1519,7 +1521,7 @@
         const f = F[y * w + x]; sm += (mx - mn < 14 && (this.trace || {}).plainBarrel) ? f - R[y * w + x] : (f > mx ? f - mx : f < mn ? f - mn : 0); n++; }
       return n ? sm / n : null; };
     // profile along the dart line from the end of the changed area, minus the board beside the line
-    const N = 60, p = [];
+    const N = 70, p = [], QN = (this.trace || {}).quietN || 8;
     for (let t = 1; t <= N; t++) { const m = band(t, 0); if (m == null) break; const c1 = band(t, side) || 0, c2 = band(t, -side) || 0; p.push(m - (c1 + c2) / 2); }
     if (p.length < 8) return 0;
     // skip the first few pixels (the edge of the changed area itself); the dart is lighter or darker than the board
@@ -1527,9 +1529,9 @@
     const q = p.map(v => Math.abs(v));
     // the barrel ends where the signal drops to the board's level and stays there, after a steady stretch of dart
     let bk = 0, run = 0, sum = 0;
-    for (let t = 3; t < q.length - 4; t++) {
+    for (let t = 3; t < q.length - 2; t++) {
       // the end: the signal stays at the board's level for several pixels (a barrel crossing a wire dips only briefly)
-      const quiet = t + 5 <= q.length && q.slice(t, t + 5).every(v => v <= 3);
+      const quiet = t + QN <= q.length && q.slice(t, t + QN).every(v => v <= 3);
       if (run >= 3 && sum / run >= 3 && quiet) { bk = t; break; }
       sum += q[t]; run++;
       if (run >= 4 && sum / run < 2) break;             // no steady dart signal here
