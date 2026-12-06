@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.4';
+  const VERSION = '0.10.5';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -205,7 +205,7 @@
   if (ROLE === 'camera') {
     if (!settings.camCode) { settings.camCode = LINK.newCode(); saveSettings(); }
     host = new LINK.CameraHost(vision, settings.camCode, peerOpts);
-    host.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.running && !cam.edited) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); renderStageMsg(); } });
+    host.on('cal', cal => { settings.cal = cal; saveSettings(); if (view === 'camera' && vision.running && !cam.edited) { cam.pts = cal.pts.map(p => p.slice()); cam.bullR = cal.bullR || null; drawOverlay(); renderStageMsg(); } });
     host.on('settings', m => { if (typeof m.thr === 'number') settings.thr = m.thr; if (typeof m.minFrac === 'number') settings.minSize = Math.round(m.minFrac * 10000); saveSettings(); });
     host.on('taken', () => { settings.camCode = LINK.newCode(); saveSettings(); location.reload(); });
     host.on('state', () => { renderRoleCard(); renderDim(); });
@@ -804,7 +804,7 @@
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
     const vc = vision.cal, have = vc && vc.landscape === vision.landscape;
-    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts(); cam.edited = false;
+    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts(); cam.bullR = have && vc.bullR ? vc.bullR.slice() : null; cam.edited = false;
     renderStageMsg(); drawOverlay();
     if (!have) setTimeout(() => findBoard(true), 900);   // first time: try to place the points automatically
   }
@@ -823,10 +823,10 @@
     let s = '';
     if (Hbi) {
       const P = (x, y) => O.apply(Hbi, x, y).map(v => v.toFixed(1)).join(' ');
-      [O.R.bull, O.R.outer, O.R.tripleIn, O.R.tripleOut, O.R.doubleIn, O.R.doubleOut].forEach(r => {
+      [(cam.bullR || [])[0] || O.R.bull, (cam.bullR || [])[1] || O.R.outer, O.R.tripleIn, O.R.tripleOut, O.R.doubleIn, O.R.doubleOut].forEach(r => {
         let d = ''; for (let a = 0; a <= 360; a += 4) { const t = a * Math.PI / 180; d += (a ? 'L' : 'M') + P(r * Math.cos(t), r * Math.sin(t)); }
         s += `<path class="ring" d="${d}"/>`; });
-      let wd = ''; for (let i = 0; i < 20; i++) { const t = (81 - i * 18) * Math.PI / 180; wd += `M${P(O.R.outer * Math.cos(t), O.R.outer * Math.sin(t))}L${P(O.R.doubleOut * Math.cos(t), O.R.doubleOut * Math.sin(t))}`; }
+      let wd = ''; for (let i = 0; i < 20; i++) { const t = (81 - i * 18) * Math.PI / 180; const ob = (cam.bullR || [])[1] || O.R.outer; wd += `M${P(ob * Math.cos(t), ob * Math.sin(t))}L${P(O.R.doubleOut * Math.cos(t), O.R.doubleOut * Math.sin(t))}`; }
       s += `<path class="wire" d="${wd}"/>`;
     }
     const sc = Math.max(w, h) / 640;
@@ -878,7 +878,7 @@
       const r = await vision.autoFind() || { error: 'link' };
       b.disabled = false; b.lastChild.textContent = 'Find board';
       if (r.pts) {
-        cam.pts = r.pts; cam.edited = true; drawOverlay();
+        cam.pts = r.pts; cam.bullR = r.bullR || null; cam.edited = true; drawOverlay();
         toast(r.quality >= 0.6 ? 'Board found — check the rings, then save' : 'Board found, roughly — check the rings and drag any point that is off');
       } else if (!quiet) toast(r.error === 'link' ? 'No answer from the camera device' : r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
     }, 30);
@@ -889,16 +889,16 @@
     if (!O.homography(px, O.CAL_TARGETS)) { toast('Those points don’t make a board — spread them out'); return; }
     if (vision.remote) {
       const b = $('#calSave'); b.disabled = true;
-      const cal = await vision.saveCal(cam.pts.map(p => p.slice())); b.disabled = false;
+      const cal = await vision.saveCal(cam.pts.map(p => p.slice()), cam.bullR); b.disabled = false;
       if (!cal) { toast('No answer from the camera device — try again'); return; }
-      if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); drawOverlay(); } cam.edited = false;
+      if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); cam.bullR = cal.bullR || cam.bullR; drawOverlay(); } cam.edited = false;
       renderStageMsg();
       toast((cal.tuned ? 'Lined up with the wires and saved on the camera' : 'Calibration saved on the camera') + (cal.hasRef ? ' — auto-align is on' : '')); return;
     }
     const prev = settings.cal;
     let tuned = null; try { tuned = vision.fineTune(cam.pts); } catch (e) { tuned = null; }
-    if (tuned) { cam.pts = tuned.pts.map(p => p.slice()); drawOverlay(); if (!(tuned.moved > 1.5)) tuned = null; }
-    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now() }; cam.edited = false;
+    if (tuned) { cam.pts = tuned.pts.map(p => p.slice()); if (tuned.bullR) cam.bullR = tuned.bullR; drawOverlay(); if (!(tuned.moved > 1.5)) tuned = null; }
+    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now(), bullR: cam.bullR || null }; cam.edited = false;
     vision.setCalibration(settings.cal);
     const ref = vision.captureRef(); if (ref) settings.cal.ref = ref;
     saveSettings(); renderStageMsg();
@@ -942,7 +942,7 @@
   vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
   function renderSnaps() {
     const box = $('#snapBox'); box.hidden = !snaps.length;
-    $('#snaps').innerHTML = snaps.map(sn => `<figure class="snap"><img src="${sn.url}" alt="Detected ${esc(sn.label)}"><figcaption><b>${esc(sn.label)}</b><span>${HOW[sn.how] || esc(sn.how)}${vision.count > 1 && sn.cam ? ' · cam ' + sn.cam : ''}</span></figcaption></figure>`).join('');
+    $('#snaps').innerHTML = snaps.map(sn => `<figure class="snap"><img src="${sn.url}" alt="Detected ${esc(sn.label)}"><figcaption><b>${esc(sn.label)}</b><span>${HOW[sn.how] || esc(sn.how)}${sn.wire === 'moved' ? ' · wire moved' : sn.wire === 'checked' ? ' · wire ok' : ''}${vision.count > 1 && sn.cam ? ' · cam ' + sn.cam : ''}</span></figcaption></figure>`).join('');
   }
   $('#minSize').oninput = e => { settings.minSize = +e.target.value; vision.minFrac = settings.minSize / 10000; saveSettings(); };
   $('#rebase').onclick = () => {

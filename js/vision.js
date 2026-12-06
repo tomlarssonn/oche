@@ -566,6 +566,36 @@
     }
     return info;
   }
+  // The bull rings' real size on this board, in the calibration's board millimetres: [inner bull, outer bull].
+  // Measured along rays from the centre: where the inner bull's colour ends, and where the green ring ends.
+  function measureBull(rgba, W, H, Hbi, oS) {
+    oS = oS || orangeSat(rgba, W, H);
+    const cls = (u, v) => { u = Math.round(u); v = Math.round(v); if (u < 0 || v < 0 || u >= W || v >= H) return -1; const i = (v * W + u) * 4; return ringClass(rgba[i], rgba[i + 1], rgba[i + 2], oS); };
+    const ins = [], outs = [];
+    for (let k = 0; k < 36; k++) {
+      const t = (k * 10 + 5) * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t), seq = [];
+      for (let r = 0.6; r <= 24; r += 0.2) { const [u, v] = O.apply(Hbi, r * ct, r * st); seq.push([r, cls(u, v)]); }
+      const first = seq.findIndex(q => q[0] >= 1 && q[0] <= 3 && q[1] === 1); if (first < 0) continue;
+      let i = first; while (i + 1 < seq.length && seq[i + 1][1] === 1) i++;
+      let j = i + 1; while (j < seq.length && seq[j][1] !== 2 && seq[j][0] - seq[i][0] < 3.5) j++;   // the wire between them
+      if (j >= seq.length || seq[j][1] !== 2) continue;
+      let e = j; while (e + 1 < seq.length && seq[e + 1][1] === 2) e++;
+      ins.push((seq[i][0] + seq[j][0]) / 2); outs.push(seq[e][0] + 0.1);
+    }
+    if (ins.length < 12) return null;
+    const med = A => A.slice().sort((a, b) => a - b)[A.length >> 1], bi = med(ins), bo = med(outs);
+    if (!(bi > 3 && bi < 10 && bo > 9 && bo < 22 && bo > bi * 1.6)) return null;
+    return [+bi.toFixed(2), +bo.toFixed(2)];
+  }
+  // board mm from the calibration -> standard board mm, using the measured bull rings (only near the bull)
+  function stdBull(x, y, br) {
+    if (!br) return [x, y];
+    const r = Math.hypot(x, y); if (r >= 25 || r === 0) return [x, y];
+    let q; if (r <= br[0]) q = r * O.R.bull / br[0];
+    else if (r <= br[1]) q = O.R.bull + (r - br[0]) * (O.R.outer - O.R.bull) / (br[1] - br[0]);
+    else q = O.R.outer + (r - br[1]) * (25 - O.R.outer) / (25 - br[1]);
+    return [x * q / r, y * q / r];
+  }
   function fineTunePts(rgba, W, H, pts) {
     const px = pts.map(p => [p[0] * W, p[1] * H]), Hbi = O.homography(O.CAL_TARGETS, px); if (!Hbi) return null;
     const r = refineCal(rgba, W, H, Hbi); if (!r || r.edges < 60 || !(r.err < 3)) return null;
@@ -573,7 +603,7 @@
     const size = Math.hypot(px[0][0] - px[2][0], px[0][1] - px[2][1]) + Math.hypot(px[1][0] - px[3][0], px[1][1] - px[3][1]);
     const moved = Math.max(...out.map((q, i) => Math.hypot(q[0] - px[i][0], q[1] - px[i][1])));
     if (moved > size * 0.04) return null;      // far from where the points were put: don't override the user
-    return { pts: out.map(([u, v]) => [u / W, v / H]), moved, err: r.err, edges: r.edges };
+    return { pts: out.map(([u, v]) => [u / W, v / H]), moved, err: r.err, edges: r.edges, bullR: measureBull(rgba, W, H, r.H) };
   }
   // Orange rings and light (tan) segments share a hue; under warm light or HDR the segments get quite saturated.
   // Split the orange-hued pixels by saturation (Otsu) into pale segments and the strong ring colour.
@@ -682,7 +712,7 @@
     // lines a few degrees off the wires. The bull's centre and the edges between black and light segments fix that.
     const ref = refineCal(rgba, W, H, Hbi); if (ref) Hbi = ref.H;
     const pts = O.CAL_TARGETS.map(([x, y]) => { const [u, v] = O.apply(Hbi, x, y); return [u / W, v / H]; });
-    return { pts, quality: rays / total, rays, total, Hbi };
+    return { pts, quality: rays / total, rays, total, Hbi, bullR: measureBull(rgba, W, H, Hbi, oS) };
   }
 
   /* ---------- Camera + detection loop ---------- */
@@ -978,9 +1008,12 @@
         const tip = tipOf(px, g.roi.w, nd);
         const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
-        const [x, y] = O.apply(g.Hib, ix, iy);
+        let [x, y] = O.apply(g.Hib, ix, iy);
         if (Math.hypot(x, y) > 235) continue;   // well off the board (a shadow or an arm on the wall, not a dart)
-        const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
+        // Near a wire: look at the real wire in the picture and see which side of it the tip is on (only for a tip we really saw)
+        if (fin.how === 'traced' || fin.how === 'seen') { try { const wc = this.wireCheck(fin.x, fin.y, x, y); if (wc) { x = wc.x; y = wc.y; fin.wires = wc.wires; fin.flipped = wc.flipped; } } catch (e) { /* keep the calibration's answer */ } }
+        [x, y] = stdBull(x, y, this.bullR());
+        const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
         darts.push(d);
         try { this.snapshot(px, tip, fin, d); } catch (e) { /* snapshots are only for checking */ }
       }
@@ -990,6 +1023,96 @@
       this.emit('darts', darts);
     }
   }
+  // ---- Wire check --------------------------------------------------------------------------------------------
+  // The calibration can be a few pixels off locally; right next to a wire that decides the number. So when the tip is
+  // close to a wire, find that wire in the picture taken just before the dart landed (nothing covers it there), fit a
+  // line through it right beside the tip, and see which side of the real wire the tip is on.
+  const RINGS = [6.35, 15.9, 99, 107, 162, 170];
+  Vision.prototype.bullR = function () { const c = this.cal, b = c && c.bullR; return b && b.length === 2 && b[0] > 3 && b[1] > b[0] ? b : null; };
+  Vision.prototype.wireCheck = function (fx, fy, bx, by) {
+    const g = this.geo, TR = this.trace || {}; if (!this.ref || TR.noWire) return null;
+    const r = Math.hypot(bx, by); if (r > 175) return null;
+    const lim = TR.wireMm || 6, a = Math.atan2(by, bx), k = Math.round((a * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180;
+    const cands = [];
+    if (r > (this.bullR() || [0, 15.9])[1] && r < 170) cands.push({ type: 'rad', t: tb, d: Math.abs(r * Math.sin(a - tb)) });
+    const br = this.bullR(), rings = br ? [br[0], br[1]].concat(RINGS.slice(2)) : RINGS;
+    let R0 = rings[0]; for (const q of rings) if (Math.abs(r - q) < Math.abs(r - R0)) R0 = q;
+    cands.push({ type: 'ring', R: R0, d: Math.abs(r - R0) });
+    let X = bx, Y = by, flipped = false; const wires = [];
+    for (const c of cands.filter(c => c.d < lim).sort((p, q) => p.d - q.d)) {
+      const res = this.wireSide(c, fx, fy, X, Y); if (!res) continue;
+      wires.push(res.draw);
+      if (res.flip) { X = res.x; Y = res.y; flipped = true; }
+    }
+    return wires.length ? { x: X, y: Y, wires, flipped } : null;
+  };
+  Vision.prototype.wireSide = function (c, fx, fy, X, Y) {
+    const g = this.geo, cam = g.cam, Rf = this.ref, w = g.roi.w, h = g.roi.h, ox = g.roi.x, oy = g.roi.y;
+    const img = (x, y, z) => { if (z && cam) { const p = cam.project(x, y, z); return [p[0] - ox, p[1] - oy]; } const p = O.apply(g.Hbi, x, y); return [p[0] - ox, p[1] - oy]; };
+    const r = Math.hypot(X, Y), a = Math.atan2(Y, X);
+    // the wire near the tip, in board mm: points along it and the direction across it (towards the '+' side)
+    let pts = [], nrm, here, sideCal;
+    if (c.type === 'rad') {
+      const ct = Math.cos(c.t), st = Math.sin(c.t); nrm = [-st, ct];
+      for (let s = Math.max((this.bullR() || [0, 15.9])[1] + 0.6, r - 9); s <= Math.min(169.5, r + 9); s += 0.75) pts.push([s * ct, s * st]);
+      here = [r * ct, r * st]; sideCal = Math.sign(X * nrm[0] + Y * nrm[1]);
+    } else {
+      const L = Math.min(9, c.R * 0.6), da = 0.75 / c.R;
+      for (let t = -L / c.R; t <= L / c.R; t += da) pts.push([c.R * Math.cos(a + t), c.R * Math.sin(a + t)]);
+      nrm = [Math.cos(a), Math.sin(a)]; here = [c.R * nrm[0], c.R * nrm[1]]; sideCal = Math.sign(r - c.R);
+    }
+    if (pts.length < 6 || !sideCal) return null;
+    // find the wire across each point: every wire separates two colours (black/light, single/ring, bull rings), so look
+    // for the sharpest change in brightness and colour; if the wire itself shows as a bright line there, use its middle
+    const n = w * h, Ip = (off) => (x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) return null;
+      const ax = x - x0, ay = y - y0, i = off + y0 * w + x0; return (Rf[i] * (1 - ax) + Rf[i + 1] * ax) * (1 - ay) + (Rf[i + w] * (1 - ax) + Rf[i + w + 1] * ax) * ay; };
+    const IY = Ip(0), IA = Ip(n), IB = Ip(2 * n);
+    // search no further than about halfway to the next wire, so a narrow ring's other edge can't be taken for this one
+    let win = 7;
+    { const br = this.bullR(), rings = (br ? [br[0], br[1]] : RINGS.slice(0, 2)).concat(RINGS.slice(2));
+      let gap = 8; if (c.type === 'ring') for (const q of rings) if (q !== c.R) gap = Math.min(gap, Math.abs(q - c.R));
+      const p0 = img(here[0], here[1]), p1 = img(here[0] + nrm[0] * gap, here[1] + nrm[1] * gap), p2 = img(here[0] - nrm[0] * gap, here[1] - nrm[1] * gap);
+      const px = Math.min(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), Math.hypot(p2[0] - p0[0], p2[1] - p0[1]));
+      if (c.type === 'ring') win = Math.max(2, Math.min(7, px * 0.42)); }
+    const found = [];
+    for (const [px, py] of pts) {
+      const p = img(px, py), q = img(px + nrm[0], py + nrm[1]); let nx = q[0] - p[0], ny = q[1] - p[1]; const nl = Math.hypot(nx, ny); if (!nl) continue; nx /= nl; ny /= nl;
+      const at = (f, o) => f(p[0] + nx * o, p[1] + ny * o);
+      const grad = (o) => { const y1 = at(IY, o + 1), y0 = at(IY, o - 1), a1 = at(IA, o + 1), a0 = at(IA, o - 1), b1 = at(IB, o + 1), b0 = at(IB, o - 1);
+        return y1 == null || y0 == null || a1 == null || a0 == null || b1 == null || b0 == null ? -1 : (Math.abs(y1 - y0) + 2 * Math.abs(a1 - a0) + 2 * Math.abs(b1 - b0)) / 2; };
+      let best = -1, bo = 0; for (let o = -win; o <= win + 0.001; o += 0.5) { const v = grad(o); if (v > best) { best = v; bo = o; } }
+      if (Math.abs(bo) >= win - 0.01) continue;     // strongest change at the edge of the window: not this wire
+      if (best < 20) continue;
+      const g0 = grad(bo - 0.5), g2 = grad(bo + 0.5), den = g0 - 2 * best + g2;
+      let pos = bo + (g0 > 0 && g2 > 0 && den < 0 ? 0.5 * 0.5 * (g0 - g2) / den : 0);
+      // a bright wire line right there (brighter than both sides): its middle is the wire
+      let rb = 6, ro = null;
+      for (let o = bo - 2; o <= bo + 2.001; o += 0.25) { const m = at(IY, o), l = at(IY, o - 1.5), rr = at(IY, o + 1.5); if (m == null || l == null || rr == null) continue; const v = m - Math.max(l, rr); if (v > rb) { rb = v; ro = o; } }
+      if (ro != null) pos = ro;
+      found.push([p[0] + nx * pos, p[1] + ny * pos]);
+    }
+    if (found.length < 6) return null;
+    // straight line through them (a ring is nearly straight over this short stretch), dropping strays
+    const fit = (P) => { let mx = 0, my = 0; P.forEach(q => { mx += q[0]; my += q[1]; }); mx /= P.length; my /= P.length;
+      let sxx = 0, syy = 0, sxy = 0; P.forEach(q => { const dx = q[0] - mx, dy = q[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
+      const an = 0.5 * Math.atan2(2 * sxy, sxx - syy); return { mx, my, ux: Math.cos(an), uy: Math.sin(an) }; };
+    let P = found, L = fit(P);
+    for (let it = 0; it < 2; it++) { const d = P.map(q => Math.abs(-(q[0] - L.mx) * L.uy + (q[1] - L.my) * L.ux)); const keep = P.filter((q, i) => d[i] < 1.2); if (keep.length < 6) return null; P = keep; L = fit(P); }
+    const spread = Math.max(...P.map(q => (q[0] - L.mx) * L.ux + (q[1] - L.my) * L.uy)) - Math.min(...P.map(q => (q[0] - L.mx) * L.ux + (q[1] - L.my) * L.uy));
+    if (spread < 6) return null;
+    // (the colour change is at the board surface, where the dart goes in: no correction for the wire's height needed)
+    const side = (u, v) => -(u - L.mx) * L.uy + (v - L.my) * L.ux;
+    // which way is the '+' side in the picture: a direction (not a point, which a shifted calibration could put on the wrong side)
+    const h0 = img(here[0], here[1]), h1 = img(here[0] + nrm[0] * 2, here[1] + nrm[1] * 2), sPlus = Math.sign(-(h1[0] - h0[0]) * L.uy + (h1[1] - h0[1]) * L.ux);
+    const sTip = side(fx, fy), tipSide = Math.sign(sTip) * sPlus;
+    const draw = { real: [[L.mx - L.ux * 18, L.my - L.uy * 18], [L.mx + L.ux * 18, L.my + L.uy * 18]], cal: [img(...pts[0]), img(...pts[pts.length - 1])] };
+    if (!tipSide || Math.abs(sTip) < 0.35 || tipSide === sideCal) return { flip: false, draw };
+    // the picture says the other side: put the tip just across the wire, keeping it as close as possible
+    let nx, ny;
+    if (c.type === 'rad') { const along = X * Math.cos(c.t) + Y * Math.sin(c.t); nx = along * Math.cos(c.t) + nrm[0] * tipSide * 0.5; ny = along * Math.sin(c.t) + nrm[1] * tipSide * 0.5; }
+    else { const rr = c.R + tipSide * 0.5; nx = rr * Math.cos(a); ny = rr * Math.sin(a); }
+    return { flip: true, x: nx, y: ny, draw };
+  };
   // Pixel position in the stabilised ROI -> position in the current camera frame (processing size)
   Vision.prototype.toFrame = function (x, y) {
     const F = this.lastFp, T = this.shake && this.shake.T;
@@ -1300,13 +1423,19 @@
     x.strokeStyle = 'rgba(242,245,249,.8)'; x.lineWidth = 1.5; x.setLineDash([4, 4]); x.beginPath(); x.moveTo(fa, fb); x.lineTo(ta, tb); x.stroke(); x.setLineDash([]);
     x.fillStyle = '#F7A14A'; x.beginPath(); x.arc(ra, rb, 3.5, 0, 7); x.fill();
     if (fin.barrel) { const [ba, bb] = S(...P(fin.barrel.x, fin.barrel.y)); x.fillStyle = '#F2F5F9'; x.strokeStyle = '#222222'; x.lineWidth = 1; x.beginPath(); x.arc(ba, bb, 3.5, 0, 7); x.fill(); x.stroke(); }
+    // the wires checked: where the calibration puts them (dashed) and where they really are (solid)
+    for (const wv of fin.wires || []) {
+      const [c0, c1] = wv.cal.map(q => S(...P(q[0], q[1]))), [r0, r1] = wv.real.map(q => S(...P(q[0], q[1])));
+      x.lineWidth = 1.2; x.strokeStyle = 'rgba(242,245,249,.7)'; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(...c0); x.lineTo(...c1); x.stroke(); x.setLineDash([]);
+      x.lineWidth = 1.5; x.strokeStyle = '#79B8F7'; x.beginPath(); x.moveTo(...r0); x.lineTo(...r1); x.stroke();
+    }
     x.strokeStyle = '#6CCF97'; x.lineWidth = 2.5; x.beginPath(); x.arc(ta, tb, 7, 0, 7); x.stroke();
-    const snap = { url: c.toDataURL('image/jpeg', 0.8), label: O.label(d), how: fin.how, seenMm: fin.seenMm, at: Date.now() };
+    const snap = { url: c.toDataURL('image/jpeg', 0.8), label: O.label(d), how: fin.how, wire: d.wire, seenMm: fin.seenMm, at: Date.now() };
     this.snaps = [snap].concat(this.snaps || []).slice(0, 8);
     this.emit('snap', snap);
   };
   function blend(dst, src) { for (let i = 0; i < dst.length; i++) dst[i] = (dst[i] * 7 + src[i]) >> 3; }
 
-  const api = { orangeSat, refineCal, fineTunePts, normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
+  const api = { measureBull, stdBull, orangeSat, refineCal, fineTunePts, normalDir, camModel, dartMask, roiFor, maskFor, grey, diff, blobs, tipOf, makeRef, align, warpRoi, fitAffine, autoCalibrate, ringClass, diffTol, diffTol3, changedAt, planes, pickCorners, trackPatch, shiftInto, Vision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OcheVision = api;
 })(typeof window !== 'undefined' ? window : this);
