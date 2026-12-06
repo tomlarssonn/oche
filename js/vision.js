@@ -984,6 +984,14 @@
         if (nE < minPx) blend(this.empty, F);
         this.setStatus('ready'); return;
       }
+      return this.detect(F, thr, minPx, maxPx, W, H);
+    }
+  }
+  // Find new darts: the frame F against the reference (the board just before). Separate from tick so that saved
+  // detections can be replayed exactly with the same code.
+  Vision.prototype.detect = function (F, thr, minPx, maxPx, W, H) {
+    const g = this.geo; this.recRef = this.ref;
+    {
       const bin = new Uint8Array(W * H);
       const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
       if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
@@ -992,12 +1000,13 @@
       const found = this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx)).filter(px => px.length >= minPx);
       if (!found.length) { this.setStatus('watching'); return; }
       // Changes scattered over the whole board are a nudged camera, not darts
-      if (found.length > 3) { const r = this.tryAlign(true); if (r && r.moved) return; }
+      if (found.length > 3 && !this.replaying) { const r = this.tryAlign(true); if (r && r.moved) return; }
       const darts = [];
       // pieces that mostly cover a dart already found this turn are that dart again, not a new one
       this.turnPx = this.turnPx || new Uint8Array(W * H);
       if (this.turnPx.length !== W * H) this.turnPx = new Uint8Array(W * H);
       const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
+      this.prevTurn = this.turnPx.slice();
       for (const px of found) for (const p of px) this.turnPx[p] = 1;
       if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
       for (const px of fresh.slice(0, 3)) {
@@ -1015,14 +1024,20 @@
         [x, y] = stdBull(x, y, this.bullR());
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
         darts.push(d);
+        // remember darts seen whole (tip seen, flights seen) as measuring sticks for hidden ones
+        if ((fin.how === 'traced' || fin.how === 'seen') && tip.far && fin.barrel) {
+          const len = Math.hypot(fin.x - tip.far.x, fin.y - tip.far.y);
+          if (len > 20) this.refDarts = (this.refDarts || []).concat([{ len, b: O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y) }]).slice(-12);
+        }
         try { this.snapshot(px, tip, fin, d); } catch (e) { /* snapshots are only for checking */ }
+        try { this.record(F, px, d, thr, minPx, maxPx, W, H); } catch (e) { /* only for checking */ }
       }
       this.ref = F.slice();
       this.last = { darts, at: Date.now() };
       this.setStatus('watching');
       this.emit('darts', darts);
     }
-  }
+  };
   // ---- Wire check --------------------------------------------------------------------------------------------
   // The calibration can be a few pixels off locally; right next to a wire that decides the number. So when the tip is
   // close to a wire, find that wire in the picture taken just before the dart landed (nothing covers it there), fit a
@@ -1089,29 +1104,48 @@
       let rb = 6, ro = null;
       for (let o = bo - 2; o <= bo + 2.001; o += 0.25) { const m = at(IY, o), l = at(IY, o - 1.5), rr = at(IY, o + 1.5); if (m == null || l == null || rr == null) continue; const v = m - Math.max(l, rr); if (v > rb) { rb = v; ro = o; } }
       if (ro != null) pos = ro;
-      found.push([p[0] + nx * pos, p[1] + ny * pos]);
+      found.push(pos);
     }
     if (found.length < 6) return null;
-    // straight line through them (a ring is nearly straight over this short stretch), dropping strays
-    const fit = (P) => { let mx = 0, my = 0; P.forEach(q => { mx += q[0]; my += q[1]; }); mx /= P.length; my /= P.length;
-      let sxx = 0, syy = 0, sxy = 0; P.forEach(q => { const dx = q[0] - mx, dy = q[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
-      const an = 0.5 * Math.atan2(2 * sxy, sxx - syy); return { mx, my, ux: Math.cos(an), uy: Math.sin(an) }; };
-    let P = found, L = fit(P);
-    for (let it = 0; it < 2; it++) { const d = P.map(q => Math.abs(-(q[0] - L.mx) * L.uy + (q[1] - L.my) * L.ux)); const keep = P.filter((q, i) => d[i] < 1.2); if (keep.length < 6) return null; P = keep; L = fit(P); }
-    const spread = Math.max(...P.map(q => (q[0] - L.mx) * L.ux + (q[1] - L.my) * L.uy)) - Math.min(...P.map(q => (q[0] - L.mx) * L.ux + (q[1] - L.my) * L.uy));
-    if (spread < 6) return null;
-    // (the colour change is at the board surface, where the dart goes in: no correction for the wire's height needed)
-    const side = (u, v) => -(u - L.mx) * L.uy + (v - L.my) * L.ux;
-    // which way is the '+' side in the picture: a direction (not a point, which a shifted calibration could put on the wrong side)
-    const h0 = img(here[0], here[1]), h1 = img(here[0] + nrm[0] * 2, here[1] + nrm[1] * 2), sPlus = Math.sign(-(h1[0] - h0[0]) * L.uy + (h1[1] - h0[1]) * L.ux);
-    const sTip = side(fx, fy), tipSide = Math.sign(sTip) * sPlus;
-    const draw = { real: [[L.mx - L.ux * 18, L.my - L.uy * 18], [L.mx + L.ux * 18, L.my + L.uy * 18]], cal: [img(...pts[0]), img(...pts[pts.length - 1])] };
-    if (!tipSide || Math.abs(sTip) < 0.35 || tipSide === sideCal) return { flip: false, draw };
+    // A wire can only run towards the centre (segment wires) or round it (rings), exactly as the calibration has it.
+    // So keep the calibration's direction and let the picture say only how far off it the real wire is. The points along
+    // the wire must agree on that distance; if they don't (another dart, a shadow), or it is large, don't trust it.
+    const srt = found.slice().sort((p, q) => p - q), delta = srt[srt.length >> 1];
+    const mad = found.map(v => Math.abs(v - delta)).sort((p, q) => p - q)[found.length >> 1];
+    const agree = found.filter(v => Math.abs(v - delta) <= 1.2).length;
+    if (mad > 1 || agree < Math.max(6, found.length * 0.6) || Math.abs(delta) > 4) return null;
+    // the calibration's wire right beside the tip, its direction across ('+' side) and along, in the picture
+    const h0 = img(here[0], here[1]), h1 = img(here[0] + nrm[0], here[1] + nrm[1]);
+    let tx = c.type === 'rad' ? [Math.cos(c.t), Math.sin(c.t)] : [-nrm[1], nrm[0]];
+    const t1 = img(here[0] + tx[0], here[1] + tx[1]); let ux = t1[0] - h0[0], uy = t1[1] - h0[1]; const ul = Math.hypot(ux, uy); if (!ul) return null; ux /= ul; uy /= ul;
+    let nx0 = h1[0] - h0[0], ny0 = h1[1] - h0[1]; const nl0 = Math.hypot(nx0, ny0); nx0 /= nl0; ny0 /= nl0;
+    let px0 = -uy, py0 = ux; if (px0 * nx0 + py0 * ny0 < 0) { px0 = -px0; py0 = -py0; }       // across the wire, towards '+'
+    const cosN = px0 * nx0 + py0 * ny0;                                                        // offsets were measured along nx0
+    const sCal = (fx - h0[0]) * px0 + (fy - h0[1]) * py0, sReal = sCal - delta * cosN;
+    const m0 = [h0[0] + nx0 * delta, h0[1] + ny0 * delta];
+    const draw = { real: [[m0[0] - ux * 18, m0[1] - uy * 18], [m0[0] + ux * 18, m0[1] + uy * 18]], cal: [[h0[0] - ux * 18, h0[1] - uy * 18], [h0[0] + ux * 18, h0[1] + uy * 18]], delta };
+    // only a tip lying between the calibration's wire and the real wire changes side
+    const tipSide = Math.abs(sReal) < 0.35 ? 0 : Math.sign(sReal);
+    if (!tipSide || tipSide === Math.sign(sCal) || tipSide === sideCal) return { flip: false, draw };
     // the picture says the other side: put the tip just across the wire, keeping it as close as possible
     let nx, ny;
     if (c.type === 'rad') { const along = X * Math.cos(c.t) + Y * Math.sin(c.t); nx = along * Math.cos(c.t) + nrm[0] * tipSide * 0.5; ny = along * Math.sin(c.t) + nrm[1] * tipSide * 0.5; }
     else { const rr = c.R + tipSide * 0.5; nx = rr * Math.cos(a); ny = rr * Math.sin(a); }
     return { flip: true, x: nx, y: ny, draw };
+  };
+  // Keep the data behind the last detections (the board before, the frame after, around the dart) so that a wrong
+  // score can be sent in and replayed exactly. Only kept in memory, only leaves the phone when the user saves it.
+  const b64r = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return typeof btoa !== 'undefined' ? btoa(s) : Buffer.from(u8).toString('base64'); };
+  Vision.prototype.record = function (F, px, d, thr, minPx, maxPx, W, H) {
+    const g = this.geo, w = g.roi.w, h = g.roi.h, n = w * h;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0; for (const p of px) { const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const m = 60; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1, R = this.recRef || this.ref;
+    const crop = (A, planes) => { const o = new Uint8Array(cw * ch * planes); for (let k = 0; k < planes; k++) for (let y = 0; y < ch; y++) o.set(A.subarray(k * n + (y + y0) * w + x0, k * n + (y + y0) * w + x0 + cw), k * cw * ch + y * cw); return o; };
+    const rec = { at: Date.now(), label: O.label(d), how: d.how, wire: d.wire, x: d.x, y: d.y, crop: { x: x0, y: y0, w: cw, h: ch }, roi: g.roi, W: this.W, H: this.H,
+      cal: this.cal && { pts: this.cal.pts, bullR: this.cal.bullR || null, landscape: this.cal.landscape }, thr, minPx, maxPx, lens: this.lenSamples || [], refDarts: this.refDarts || [],
+      ref: b64r(crop(R, 3)), cur: b64r(crop(F, 3)), turn: this.prevTurn ? b64r(crop(this.prevTurn, 1)) : null };
+    this.records = (this.records || []).concat([rec]).slice(-9);
   };
   // Pixel position in the stabilised ROI -> position in the current camera frame (processing size)
   Vision.prototype.toFrame = function (x, y) {
@@ -1216,7 +1250,35 @@
           if (m.h > 30 && !out.barrel && out.how !== 'hidden') { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
       }
     }
+    // A dart that disappears behind one already in the board: its tip is hidden. Use a dart we saw whole as a measuring
+    // stick (same darts, thrown moments ago into nearly the same spot): one dart length from the back of the flights.
+    if (out.how !== 'hidden' && !TR.noRefLen) { try { const o = this.behindTip(tip); if (o) return Object.assign(out, o); } catch (e) { /* keep */ } }
+    // never put the tip further than barrel + point could reach beyond what is seen of the dart
+    if (out.how !== 'hidden' && tip.far && !TR.noCap) {
+      const sx0 = (tip.raw || tip).x, sy0 = (tip.raw || tip).y, vis = Math.hypot(tip.far.x - sx0, tip.far.y - sy0), ext = (out.x - sx0) * dir.x + (out.y - sy0) * dir.y;
+      if (vis > 0 && ext > vis * 0.7) { out.x = sx0 + dir.x * vis * 0.7; out.y = sy0 + dir.y * vis * 0.7; out.capped = true; }
+    }
     return out;
+  };
+  // Hidden behind an earlier dart? Then place the tip with the length of the nearest dart we saw whole.
+  Vision.prototype.behindTip = function (tip) {
+    const g = this.geo, prev = this.prevTurn, refs = this.refDarts || [];
+    if (!g || !prev || !refs.length || !tip.far) return null;
+    const w = g.roi.w, h = g.roi.h, s0 = tip.raw || tip;
+    let dx = s0.x - tip.far.x, dy = s0.y - tip.far.y; const vis = Math.hypot(dx, dy); if (vis < 10) return null; dx /= vis; dy /= vis;
+    const cov = (t) => { const x = Math.round(s0.x + dx * t), y = Math.round(s0.y + dy * t); return x >= 0 && y >= 0 && x < w && y < h && prev[y * w + x]; };
+    let hit = 0; for (let t = 2; t <= 12; t++) if (cov(t)) hit++;
+    if (hit < 5) return null;                                   // the line doesn't go into an earlier dart
+    let tOcc = 2, gap = 0; for (let t = 2; t <= 200; t++) { if (cov(t)) { tOcc = t; gap = 0; } else if (++gap > 3) break; }
+    // nearest dart seen whole, and the scale difference between the two spots
+    const ox = g.roi.x, oy = g.roi.y, bAt = (x, y) => O.apply(g.Hib, x + ox, y + oy);
+    const scale = (b) => { const p0 = O.apply(g.Hbi, b[0], b[1]), p1 = O.apply(g.Hbi, b[0] + 1, b[1]), p2 = O.apply(g.Hbi, b[0], b[1] + 1); return (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) + Math.hypot(p2[0] - p0[0], p2[1] - p0[1])) / 2; };
+    const here = bAt(s0.x, s0.y); let best = null;
+    for (const r of refs) { const d = Math.hypot(r.b[0] - here[0], r.b[1] - here[1]); if (!best || d < best.d) best = { r, d }; }
+    if (!best || best.d > 120) return null;
+    const L = best.r.len * scale(here) / scale(best.r.b);
+    let t = L - vis; if (t < 0) t = 0; t = Math.min(t, tOcc + 3);   // it has to stay where the earlier dart covers it
+    return { x: s0.x + dx * t, y: s0.y + dy * t, how: 'behind', refLen: L };
   };
   // Where the barrel starts, and where the tip would be one point length in front of it.
   // px: the dart's changed pixels (ROI coordinates); tip: from tipOf; out: the traced tip so far.
@@ -1263,7 +1325,9 @@
     // A dark barrel on a black segment barely differs from the board pixel by pixel, so the changed area can stop
     // part-way along the barrel. Averaged over the barrel's width it still stands out: follow it to its real front.
     if (!TR.noBarrelExt && this.cur) {
-      const bext = this.barrelExt(B[0] - ox, B[1] - oy, ax, ay, Wb);
+      // even a wholly hidden barrel is shorter than the flights and shaft seen behind it: stop runaway extensions (shadows)
+      const farD = tip.far ? Math.hypot(tip.far.x - (B[0] - ox), tip.far.y - (B[1] - oy)) : 0;
+      const bext = Math.min(this.barrelExt(B[0] - ox, B[1] - oy, ax, ay, Wb), farD ? farD * 0.6 : 40);
       if (bext >= seen + 3) { B[0] -= ax * bext; B[1] -= ay * bext; out.x = B[0] - ox; out.y = B[1] - oy; out.how = 'traced'; seen = 0; }
     }
     const far = tip.far ? (tip.far.x - tip.x) * ax + (tip.far.y - tip.y) * ay - sh : 0;   // barrel front to the flights' end, px

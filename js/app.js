@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.5';
+  const VERSION = '0.10.6';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -232,7 +232,7 @@
     if (play.phase === 'bulloff') { boAdd(darts[0]); return; }
     if (play.phase === 'numthrow') { ntAdd(darts[0]); return; }
     if (play.phase === 'match') darts.forEach(d => matchAdd(d));
-    const hid = darts.find(d => d.how === 'hidden');
+    const hid = darts.find(d => d.how === 'hidden' || d.how === 'behind');
     if (hid && play.phase === 'match') toast(`${O.label(hid)}? That dart was mostly hidden — check the score`);
   });
   vision.on('cleared', () => {
@@ -937,7 +937,7 @@
   $('#dartLenReset').onclick = () => { const prev = settings.lenSamples, prevP = settings.pointSamples || []; settings.lenSamples = []; settings.pointSamples = []; vision.lenSamples = []; vision.pointSamples = []; saveSettings(); renderDartLen();
     toast('Dart length reset — it is learned again from the next throws', () => { settings.lenSamples = prev; settings.pointSamples = prevP; vision.lenSamples = prev.slice(); vision.pointSamples = prevP.slice(); saveSettings(); renderDartLen(); }); };
   // detection snapshots
-  const HOW = { seen: 'seen', traced: 'traced', point: 'point added', hidden: 'mostly hidden', model: 'from flight', fused: '2 cameras' };
+  const HOW = { seen: 'seen', traced: 'traced', point: 'point added', hidden: 'mostly hidden', behind: 'behind a dart', model: 'from flight', fused: '2 cameras' };
   let snaps = [];
   vision.on('snap', sn => { snaps = [sn].concat(snaps).slice(0, 8); if (view === 'camera') renderSnaps(); });
   function renderSnaps() {
@@ -1043,6 +1043,21 @@
   function renderDim() { const d = $('#dim'); if (d.hidden) return; $('#dimState').textContent = (host ? HOST_STATE[host.state] : '') + ' · ' + (PILL[vision.status] || vision.status); }
   $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
 
+  /* detection data for checking a wrong score */
+  $('#saveRecs').onclick = async () => {
+    const b = $('#saveRecs'); b.disabled = true; const old = b.textContent; b.textContent = 'Collecting…';
+    let recs = null; try { recs = vision.getRecords ? await vision.getRecords() : (vision.records || []); } catch (e) { recs = null; }
+    b.disabled = false; b.textContent = old;
+    if (!recs) { toast('No answer from the camera device — try again'); return; }
+    if (!recs.length) { toast('No darts detected yet'); return; }
+    const data = { app: 'oche', kind: 'detections', version: VERSION, saved: new Date().toISOString(), records: recs };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    const d = new Date(), z = n => String(n).padStart(2, '0');
+    a.download = `oche-check-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast(`Saved ${recs.length} dart${recs.length > 1 ? 's' : ''} for checking`);
+  };
   /* backup */
   $('#exportBtn').onclick = () => {
     const data = { app: 'oche', version: VERSION, exported: new Date().toISOString(), settings, roster, history };

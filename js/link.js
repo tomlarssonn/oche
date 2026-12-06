@@ -73,6 +73,7 @@
       if (m.t === 'mode' && ['idle', 'watch', 'removal'].includes(m.m)) { if (!v.running) await v.start(); v.setMode(m.m); this.hello(); }
       else if (m.t === 'start') { const ok = await v.start(); this.hello(); this.send({ t: 'started', ok }); }
       else if (m.t === 'rebase') { v.rebase(); if (v.cal && v.calOk()) { const ref = v.captureRef(); if (ref) { v.cal.ref = ref; this.emit('cal', v.cal); } } }
+      else if (m.t === 'recs') this.send({ t: 'recs', id: m.id, r: v.records || [] });
       else if (m.t === 'find') { if (!v.running) await v.start(); const r = v.autoFind(); this.send({ t: 'found', id: m.id, r: r.pts ? { pts: r.pts, quality: r.quality, bullR: r.bullR } : { error: r.error } }); }
       else if (m.t === 'setcal' && Array.isArray(m.pts) && m.pts.length === 4) {
         let pts = m.pts.map(p => [+p[0], +p[1]]), tuned = false, bullR = Array.isArray(m.bullR) ? m.bullR : null;
@@ -159,6 +160,7 @@
     calOk() { return this.running && !!this.cal; }
     captureRef() { return null; }
     async autoFind() { const r = await this.ask({ t: 'find' }); return r ? r.r : { error: 'link' }; }
+    async getRecords() { const r = await this.ask({ t: 'recs' }, 45000); return r && Array.isArray(r.r) ? r.r : null; }
     async saveCal(pts, bullR) { const r = await this.ask({ t: 'setcal', pts, bullR }); if (r && r.cal) { this.cal = r.cal; return r.cal; } return null; }
     setVideo(on) { this.wantVideo = on; this.send({ t: 'video', on }); if (!on) this.video.srcObject = null; }
     setDiag(on) { this.wantDiag = on; this.send({ t: 'diag', on }); }
@@ -189,6 +191,7 @@
   }
 
   class Fusion extends Emitter {
+    async getRecords() { const all = []; for (let i = 0; i < this.src.length; i++) { const v = this.src[i]; const r = v.getRecords ? await v.getRecords() : (v.records || []); if (r) r.forEach(x => all.push(Object.assign({ cam: i + 1 }, x))); } return all; }
     constructor(sources) {
       super(); this.src = sources; this.ai = 0; this.pending = []; this.seq = sources.map(() => 0); this.clearedBy = new Set(); this.mode = 'idle';
       sources.forEach((v, i) => {

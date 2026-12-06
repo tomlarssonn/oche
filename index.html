@@ -904,6 +904,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         <div id="snapBox" hidden>
           <div class="sub" style="margin-top:24px">Last detections <small>Blue: what changed · orange: end of the seen dart · white dot: front of the barrel · green ring: where the tip was put · dashed line: wire from the calibration · blue line: wire found in the picture</small></div>
           <div class="snaps" id="snaps"></div>
+          <div class="row" style="margin-top:16px;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="saveRecs">Save last darts for checking</button><small class="muted" style="max-width:46ch">Scored a dart wrong? Save right after it and send the file: it holds the camera pictures just before and after the last 9 darts, so the detection can be replayed exactly.</small></div>
         </div>
         <div id="calNote" class="notice" hidden><svg class="i"><use href="#i-circle-info"/></svg><span></span></div>
       </div>
