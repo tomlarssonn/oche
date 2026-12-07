@@ -1207,7 +1207,7 @@
     // px per mm around the tip
     const t0 = O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y), t1 = O.apply(g.Hbi, t0[0] + 1, t0[1]);
     const pxmm = Math.max(0.5, Math.hypot(t1[0] - g.roi.x - fin.x, t1[1] - g.roi.y - fin.y));
-    const back = Math.min(L * 0.5, 30 * pxmm), ahead = (TR.fieldAhead || 60) * pxmm;
+    const back = Math.min(L * 0.5, 30 * pxmm), ahead = (TR.fieldAhead || 75) * pxmm;
     const vis = (u, v) => {
       if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) return false; const i = v * w + u; if (!M[i]) return false;
       if (prev) for (let j = -2; j <= 2; j++) for (let k = -2; k <= 2; k++) { const q = (v + j) * w + u + k; if (q >= 0 && q < n && prev[q]) return false; }
@@ -1221,7 +1221,9 @@
           const f = F[o + y * w + x], d = (f > mx ? f - mx : f < mn ? mn - f : 0) * (pl ? 1.5 : 1); if (d > best) best = d; } }
       return best;
     };
-    const strong = Math.max(12, thr), quiet = Math.max(5, thr * 0.4), Q = TR.fieldQ || 6;
+    // fixed-ish levels: the detection threshold (the user's sensitivity) can be high, but a dark barrel over black or a
+    // point on a ring still changes the picture by 20+ where a bare board changes by a few
+    const strong = Math.min(TR.fieldStrong || 20, Math.max(12, thr)), quiet = Math.min(TR.fieldQuiet || 10, Math.max(5, thr * 0.4)), Q = TR.fieldQ || 6;
     const S = [];
     for (let t = -back; t <= ahead; t += 1) { const u = Math.round(fin.x + ux * t), v = Math.round(fin.y + uy * t); S.push({ t, u, v, c: chg(u, v), vis: vis(u, v) }); }
     if (TR.dbgLine) console.log('LINE pxmm', pxmm.toFixed(2), S.filter((_, i) => i % 3 === 0).map(q => (q.t / pxmm).toFixed(0) + (q.vis ? 'L' : 'd') + Math.round(q.c)).join(' '));
@@ -1231,8 +1233,14 @@
       if (S[k].c < quiet || !S[k].vis) continue;
       let seen = 0; for (let j = k; j > k - 4 && j >= 0; j--) if (S[j].c >= strong) seen++;
       if (seen < 2) continue;
-      let ok = true; for (let j = k + 1; j <= k + Q; j++) if (!S[j].vis || S[j].c >= quiet) { ok = false; break; }
+      // gone right after (the first QV samples: field where it would show, no change), and nothing dart-like for Q samples.
+      // (A narrow ring can end QV samples after the tip, with black beyond it: that is still a clear end.)
+      const QV = TR.fieldQV || 1;
+      let ok = true; for (let j = k + 1; j <= k + Q; j++) if ((j <= k + QV && !S[j].vis) || S[j].c >= quiet) { ok = false; break; }
       if (!ok) continue;
+      // more dart further on (a run of strong change, e.g. a black barrel's grip rings after a white shaft): not the end yet
+      let more = false; for (let j = k + Q + 1, run = 0; j < S.length && !more; j++) { run = S[j].c >= strong ? run + 1 : 0; if (run >= (TR.fieldRun || 3)) more = true; }
+      if (more && !TR.fieldFirst) continue;
       const moved = S[k].t / pxmm;   // mm along the line, + = beyond the tip we had
       if (TR.dbgField) console.log('FIELD end', moved.toFixed(1), 'mm');
       if (moved > (TR.fieldMin || 3)) return { x: fin.x + ux * S[k].t, y: fin.y + uy * S[k].t, moved };
