@@ -724,7 +724,7 @@
       this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
       this.mode = 'idle';          // idle | watch | removal
       this.listeners = {};
-      this.thr = 14; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 3;
+      this.thr = 14; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 4;
       this.cal = null; this.running = false; this.status = 'off'; this.last = null;
     }
     emitDiag(extra) {
@@ -794,7 +794,7 @@
       this.geo = { Hib, Hbi, roi, mask, area: face.count, f, cam, mergePx };
       this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
-    rebase() { this.stable = 0; this.turnPx = null; this.withDarts = null; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
+    rebase() { this.stable = 0; this.turnPx = null; this.withDarts = null; this.pending = []; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
     setMode(m) { if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
 
     grabFull() {
@@ -948,6 +948,9 @@
       // Darts pulled? Second check besides 'looks like the empty board again': where the darts were, the picture has
       // changed back towards the empty board, while the rest of the board still looks as it did with the darts in.
       // Catches pulls the first check misses (a changed light, fibres or holes left behind, an old empty picture).
+      // second look at the darts just scored, once the board has been still a while (and nothing new has landed)
+      if (this.pending && this.pending.length && Date.now() >= this.pending[0].due && !this.replaying
+          && (this.mode !== 'watch' || diffTol3(F, this.ref, g.mask, thr, W, H) < minPx)) this.recheck(F, minPx, maxPx, W, H);
       if (this.mode === 'removal' && this.pulledCheck(F, thr, minPx, W, H)) {
         this.empty = F.slice(); this.ref = F.slice(); this.withDarts = null;
         this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared'); return;
@@ -1010,29 +1013,9 @@
     this.pullDiag = { nD, gone, back, outside, ok };
     return ok;
   };
-  // Find new darts: the frame F against the reference (the board just before). Separate from tick so that saved
-  // detections can be replayed exactly with the same code.
-  Vision.prototype.detect = function (F, thr, minPx, maxPx, W, H) {
-    const g = this.geo; this.recRef = this.ref;
-    {
-      const bin = new Uint8Array(W * H);
-      const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
-      if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
-      if (n < minPx) { blend(this.ref, F); this.setStatus('watching'); return; }
-      if (n > maxPx) { this.setStatus('blocked'); return; }
-      const found = this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx)).filter(px => px.length >= minPx);
-      if (!found.length) { this.setStatus('watching'); return; }
-      // Changes scattered over the whole board are a nudged camera, not darts
-      if (found.length > 3 && !this.replaying) { const r = this.tryAlign(true); if (r && r.moved) return; }
-      const darts = [];
-      // pieces that mostly cover a dart already found this turn are that dart again, not a new one
-      this.turnPx = this.turnPx || new Uint8Array(W * H);
-      if (this.turnPx.length !== W * H) this.turnPx = new Uint8Array(W * H);
-      const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
-      this.prevTurn = this.turnPx.slice(); this.withDarts = F;   // the board with this turn's darts in (for spotting their removal)
-      for (const px of found) for (const p of px) this.turnPx[p] = 1;
-      if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
-      for (const px of fresh.slice(0, 3)) {
+  // Score one dart: blob px (ROI pixels) in frame F against this.ref. again = a second look at a dart already scored.
+  Vision.prototype.scoreBlob = function (F, px, thr, minPx, maxPx, W, H, again) {
+    const g = this.geo;
         const c = px.reduce((a, p) => { a.x += p % g.roi.w; a.y += Math.floor(p / g.roi.w); return a; }, { x: 0, y: 0 });
         const cx = c.x / px.length + g.roi.x, cy = c.y / px.length + g.roi.y;
         const [bx, by] = O.apply(g.Hib, cx, cy);
@@ -1041,7 +1024,7 @@
         const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         let [x, y] = O.apply(g.Hib, ix, iy);
-        if (Math.hypot(x, y) > 235) continue;   // well off the board (a shadow or an arm on the wall, not a dart)
+        if (Math.hypot(x, y) > 235) return null;   // well off the board (a shadow or an arm on the wall, not a dart)
         // Near a wire: look at the real wire in the picture and see which side of it the tip is on (only for a tip we really saw)
         this._wc = { F, seen: tip.raw || tip };
         if (fin.how === 'traced' || fin.how === 'seen') { try { const wc = this.wireCheck(fin.x, fin.y, x, y); if (wc) { x = wc.x; y = wc.y; fin.wires = wc.wires; fin.flipped = wc.flipped; } } catch (e) { /* keep the calibration's answer */ } }
@@ -1065,7 +1048,7 @@
           } } catch (e) { /* keep */ } }
         [x, y] = stdBull(x, y, this.bullR());
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.darkRule ? 'dark' : fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
-        darts.push(d);
+        if (again) return d;   // a second look: score only, no measuring sticks or extra snapshots
         // remember darts seen whole (tip seen, flights seen) as measuring sticks for hidden ones
         const farA = fin.axisFar || tip.far;
         if ((fin.how === 'traced' || fin.how === 'seen') && farA && fin.barrel) {
@@ -1074,8 +1057,73 @@
         }
         try { this.snapshot(px, tip, fin, d); } catch (e) { /* snapshots are only for checking */ }
         try { this.record(F, px, d, thr, minPx, maxPx, W, H); } catch (e) { /* only for checking */ }
+    return d;
+  };
+  // The second look: about a second after a dart was scored, with the board still, find the same dart again in a fresh
+  // picture (against the board as it was before it landed) and score it again. A different answer is sent as a correction.
+  Vision.prototype.recheck = function (F, minPx, maxPx, W, H) {
+    const g = this.geo, list = this.pending || []; this.pending = [];
+    const DBG = (this.trace || {}).dbgRC; if (DBG) console.log('recheck', list.length);
+    const keep = { ref: this.ref, prevTurn: this.prevTurn, recRef: this.recRef, cur: this.cur };
+    try {
+      for (const p of list) {
+        if (!p.ref || p.ref.length !== F.length) continue;
+        const bin = new Uint8Array(W * H);
+        diffTol3(F, p.ref, g.mask, p.thr, W, H, bin);
+        const mark = new Uint8Array(W * H); for (const q of p.px) mark[q] = 1;
+        let best = null, bo = 0;
+        for (const b of this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx))) {
+          let o = 0; for (const q of b) o += mark[q];
+          if (o > bo) { bo = o; best = b; }
+        }
+        // the same dart, and nothing else stuck to it (a hand, the next dart)
+        if (DBG) console.log(' blob', p.px.length, best && best.length, bo);
+        if (!best || bo < p.px.length * 0.6 || best.length > p.px.length * 1.8) continue;
+        this.ref = p.ref; this.recRef = p.ref; this.prevTurn = p.prevTurn; this.cur = F;
+        const d = this.scoreBlob(F, best, p.thr, minPx, maxPx, W, H, true);
+        if (!d) continue;
+        d.vid = p.vid; p.d.checked = true;
+        if (DBG) console.log(' rescored', O.label(p.d), '->', O.label(d), d.how);
+        if (d.seg !== p.d.seg || d.mult !== p.d.mult) {
+          d.was = O.label(p.d);
+          try { this.record(F, best, d, p.thr, minPx, maxPx, W, H); } catch (e) { /* only for checking */ }
+          this.emit('corrected', { vid: p.vid, dart: d, was: p.d });
+        }
       }
-      this.ref = F.slice();
+    } finally { Object.assign(this, keep); }
+  };
+  // Find new darts: the frame F against the reference (the board just before). Separate from tick so that saved
+  // detections can be replayed exactly with the same code.
+  Vision.prototype.detect = function (F, thr, minPx, maxPx, W, H) {
+    const g = this.geo; this.recRef = this.ref;
+    {
+      const bin = new Uint8Array(W * H);
+      const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
+      if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
+      if (n < minPx) { blend(this.ref, F); this.setStatus('watching'); return; }
+      if (n > maxPx) { this.setStatus('blocked'); return; }
+      const found = this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx)).filter(px => px.length >= minPx);
+      if (!found.length) { this.setStatus('watching'); return; }
+      // Changes scattered over the whole board are a nudged camera, not darts
+      if (found.length > 3 && !this.replaying) { const r = this.tryAlign(true); if (r && r.moved) return; }
+      const darts = [], pend = [];
+      // pieces that mostly cover a dart already found this turn are that dart again, not a new one
+      this.turnPx = this.turnPx || new Uint8Array(W * H);
+      if (this.turnPx.length !== W * H) this.turnPx = new Uint8Array(W * H);
+      const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
+      this.prevTurn = this.turnPx.slice(); this.withDarts = F;   // the board with this turn's darts in (for spotting their removal)
+      for (const px of found) for (const p of px) this.turnPx[p] = 1;
+      if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
+      this.pending = [];   // a new dart before the second look at the last one: that one keeps its first score
+      for (const px of fresh.slice(0, 3)) {
+        const d = this.scoreBlob(F, px, thr, minPx, maxPx, W, H, false);
+        if (!d) continue;
+        d.vid = this.vidN = (this.vidN || 0) + 1;
+        darts.push(d);
+        // keep what's needed to look at this dart again in a moment, in a sharper picture (it may still have been wobbling)
+        pend.push({ vid: d.vid, d, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900 });
+      }
+      this.ref = F.slice(); this.pending = pend;
       this.last = { darts, at: Date.now() };
       this.setStatus('watching');
       if (darts.length) this.emit('darts', darts);   // only off-board changes (an arm, a shadow): nothing to report

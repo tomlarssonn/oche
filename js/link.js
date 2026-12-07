@@ -13,7 +13,7 @@
     on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
     emit(ev, d) { (this.listeners[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error(e); } }); }
   }
-  const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img, how: d.how, cam: d.cam });
+  const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img, how: d.how, cam: d.cam, vid: d.vid });
   const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref, tuned: !!c.tuned, bullR: c.bullR || null } : null;
 
   /* ---------- Camera side (iPhone): runs the detector, takes orders from the scoreboard ---------- */
@@ -23,6 +23,7 @@
       vision.on('status', s => this.send({ t: 'status', s }));
       vision.on('darts', ds => this.send({ t: 'darts', darts: ds.map(slimDart) }));
       vision.on('cleared', () => this.send({ t: 'cleared' }));
+      vision.on('corrected', c => this.send({ t: 'corrected', vid: c.vid, dart: slimDart(c.dart) }));
       vision.on('snap', sn => this.send({ t: 'snap', s: sn }));
       vision.on('realigned', r => this.send({ t: 'realigned', cal: slimCal(r.cal), auto: !!r.auto, shift: r.shift || 0 }));
       let dT = 0;
@@ -145,6 +146,7 @@
         case 'status': this.setStatus(m.s === 'off' ? 'ready' : m.s); break;
         case 'darts': this.last = { darts: m.darts, at: Date.now() }; this.emit('darts', m.darts); break;
         case 'cleared': this.emit('cleared'); break;
+        case 'corrected': if (m.dart) this.emit('corrected', { vid: m.vid, dart: m.dart }); break;
         case 'realigned': this.cal = m.cal; this.emit('cal', m.cal); this.emit('realigned', { cal: m.cal, auto: m.auto, shift: m.shift }); break;
         case 'cal': this.cal = m.cal; this.emit('cal', m.cal); break;
         case 'diag': this.emit('diag', m.d); break;
@@ -198,6 +200,7 @@
         v.on('status', s => { if (i === this.ai) this.emit('status', s); else this.emit('status2', { i, s }); });
         v.on('darts', ds => this.onDarts(i, ds));
         v.on('cleared', () => this.onCleared(i));
+        v.on('corrected', c => { if (this.watching() <= 1) this.emit('corrected', c); });
         v.on('realigned', r => this.emit('realigned', Object.assign({ src: i, local: !v.remote }, r)));
         v.on('cal', cal => { if (i === this.ai) this.emit('cal', cal); });
         v.on('link', on => this.emit('link', { i, on }));

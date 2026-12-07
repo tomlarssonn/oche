@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.12';
+  const VERSION = '0.10.13';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -234,6 +234,21 @@
     if (play.phase === 'match') darts.forEach(d => matchAdd(d));
     const hid = darts.find(d => d.how === 'hidden' || d.how === 'behind');
     if (hid && play.phase === 'match') toast(`${O.label(hid)}? That dart was mostly hidden — check the score`);
+  });
+  // the camera's second look at a dart (a sharper, still picture about a second later) gave a different score
+  vision.on('corrected', ({ vid, dart }) => {
+    if (!dart || vid == null) return;
+    if (view === 'camera' && cam.testing) { const k = cam.tips.findIndex(t => t.vid === vid); if (k >= 0) { cam.tips[k] = dart; renderReadout(); drawOverlay(); } return; }
+    if (!play.useCam || play.phase !== 'match') return;
+    const g = play.game; if (!g || g.finished) return;
+    const i = g.darts.findIndex(d => d.vid === vid && d.src === 'cam'); if (i < 0) return;   // changed by hand since: leave it
+    if (O.replay(g).over) return;
+    const old = g.darts[i];
+    g.darts[i] = Object.assign({}, dart, { src: 'cam', vid });
+    const S = O.replay(g);
+    toast(`Second look: ${O.label(old)} → ${O.label(dart)}`);
+    if (S.over) finishMatch(S);
+    persist(); renderMatch();
   });
   vision.on('cleared', () => {
     if (view === 'camera' && cam.testing) { cam.tips = []; renderReadout(); drawOverlay(); }
