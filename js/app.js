@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.9';
+  const VERSION = '0.10.12';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -269,7 +269,9 @@
 
   function renderSetup() {
     // resume
-    const cur = store.get('current', null), rb = $('#resumeBox');
+    let cur = store.get('current', null); const rb = $('#resumeBox');
+    // a game that was already won (left behind by older versions) is in history: nothing to resume
+    if (cur && cur.game && cur.phase === 'match') { let over = !!cur.game.finished; try { over = over || O.replay(cur.game).over; } catch (e) { } if (over) { store.del('current'); cur = null; } }
     if (cur && cur.game && play.phase === 'setup') {
       rb.hidden = false;
       rb.innerHTML = `<div class="notice ok" style="margin:0"><svg class="i"><use href="#i-circle-info"/></svg><div style="flex:1;min-width:0"><b>Game in progress</b><span>${esc(gameTitle(cur.game))} · ${esc(cur.game.players.map(p => p.name).join(', '))}</span></div></div>
@@ -532,7 +534,7 @@
     renderSetup(); window.scrollTo(0, 0);
   }
   function persist() {
-    if (play.phase === 'setup') { store.del('current'); return; }
+    if (play.phase === 'setup' || (play.game && play.game.finished)) { store.del('current'); return; }   // a finished game lives in history, not as the running one
     store.set('current', { phase: play.phase, game: play.game || null, bo: play.bo, nt: play.nt || null, useCam: play.useCam, waiting: play.waiting });
   }
   async function resume(cur) {
@@ -626,13 +628,20 @@
   function showResult(rec) {
     const g = fromRec(rec), S = O.replay(g);
     scrim.dataset.lock = '1';
-    openSheet(`<h3 id="sheetTitle">${esc(g.players[S.winner].name)} wins</h3><p class="lead">${esc(gameTitle(g))}</p>${resultTable(g, S)}
-      <div class="row"><button class="btn ghost" type="button" id="rDone">Done</button><button class="btn primary" type="button" id="rAgain">Play again</button></div>`, sh => {
-      $('#rDone', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); leavePlay(); };
-      $('#rAgain', sh).onclick = () => { delete scrim.dataset.lock; closeSheet();
-        const keepCam = play.useCam; beginGame({ type: g.type, opts: g.opts, players: g.players }, g.players.length > 1 && settings.bull, keepCam); };
+    openSheet(`<h3 id="sheetTitle">${esc(g.players[S.winner].name)} wins</h3><p class="lead">${esc(gameTitle(g))}</p>
+      <div class="row" style="margin:0 0 20px"><button class="btn danger" type="button" id="rDone">End game</button><button class="btn primary" type="button" id="rAgain">Play again</button></div>${resultTable(g, S)}`, sh => {
+      $('#rDone', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); endFinished(); };
+      $('#rAgain', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); playAgain(g); };
     });
   }
+  // after a finished game: start the same game again (same players and rules), or go back to the start screen
+  function playAgain(g) {
+    g = g || play.game; if (!g) return;
+    store.del('current');
+    beginGame({ type: g.type, opts: g.opts, players: g.players }, g.players.length > 1 && settings.bull, play.useCam);
+  }
+  function endFinished() { store.del('current'); leavePlay(); }
+  function matchOver() { const g = play.game; return !!(g && (g.finished || O.replay(g).over)); }
   function fromRec(r) {
     return { id: r.id, type: r.type, opts: r.opts, players: r.players, order: r.order, numbers: r.numbers, created: r.created, finished: r.finished,
       darts: r.darts.map(d => Object.assign(O.dart(d.s, d.m), d.x != null ? { x: d.x, y: d.y } : {}, d.c ? { src: 'cam' } : {})) };
@@ -688,6 +697,7 @@
     const hint = $('#hint');
     if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — tap the board, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
     else if (g.type === 'x01' && S.hint && !play.waiting) hint.innerHTML = `<span>Checkout</span>${S.hint.map(d => `<span class="pill boxed">${O.label(d)}</span>`).join('')}`;
+    else if (g.type === 'x01' && !S.over && !play.waiting && S.opened[S.cur] && S.rem[S.cur] <= 170 && S.rem[S.cur] > (g.opts.doubleOut ? 1 : 0)) hint.innerHTML = `<span>No checkout with ${3 - S.turn.length} dart${3 - S.turn.length === 1 ? '' : 's'} · score for a finish</span>`;
     else if (g.type === 'killer' && !S.over && !play.waiting) {
       const c = S.cur, nm = esc(g.players[c].name);
       if (!S.killer[c]) hint.innerHTML = `<span>${nm} needs</span><span class="pill ok boxed">${S.startRule === 'count' ? S.numbers[c] : 'D' + S.numbers[c]}</span>${S.startRule === 'count' ? `<span>${S.progress[c]} of ${S.need}</span>` : ''}`;
@@ -702,11 +712,13 @@
     drawBoard($('#mBoard'), marks, { onTap: (x, y) => matchAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })) });
     play.fresh = -1;
     renderMatchState(S);
-    $('#mUndo').disabled = !g.darts.length || S.over;
-    $('#mMiss').disabled = S.over || (play.waiting && play.useCam);
+    // a finished game: the buttons under the board become End game / Play again
+    $('#mUndo').hidden = S.over; $('#mUndo').disabled = !g.darts.length || S.over;
+    $('#mMiss').disabled = !S.over && play.waiting && play.useCam;
+    $('#mMiss').textContent = S.over ? 'End game' : 'Miss'; $('#mMiss').classList.toggle('danger', S.over); $('#mMiss').classList.toggle('ghost', !S.over);
     $('#mTitle').textContent = gameTitle(g) + (g.type === 'x01' && !S.over ? ` · leg ${S.legNo + 1}` : '');
-    $('#mNext').disabled = S.over;
-    $('#mNext').textContent = play.waiting && play.useCam ? 'Darts pulled' : 'Next player';
+    $('#mNext').disabled = false;
+    $('#mNext').textContent = S.over ? 'Play again' : play.waiting && play.useCam ? 'Darts pulled' : 'Next player';
   }
   function renderMatchState(S) {
     const g = play.game; if (!g) return; S = S || O.replay(g);
@@ -726,9 +738,10 @@
     if (play.waiting) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
     persist(); renderMatch();
   };
-  $('#mMiss').onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
+  $('#mMiss').onclick = () => matchOver() ? endFinished() : matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
   $('#mNext').onclick = () => {
     const g = play.game; if (!g) return;
+    if (matchOver()) { playAgain(g); return; }
     if (play.waiting) { play.waiting = false; if (play.useCam) vision.setMode('watch'); persist(); renderMatch(); announceNext(O.replay(g)); return; }
     padMisses(); const S = O.replay(g);
     if (S.over) finishMatch(S);
@@ -738,6 +751,7 @@
   };
   $('#mVoice').onclick = () => { settings.voice = !settings.voice; saveSettings(); enterPlay(); if (settings.voice) speak('Caller on'); };
   $('#mQuit').onclick = () => {
+    if (matchOver()) { endFinished(); return; }   // already finished and saved: nothing to confirm
     openSheet(`<h3 id="sheetTitle">End this game?</h3><p class="lead">It won't be saved to history. You can't undo this.</p>
       <div class="row"><button class="btn ghost" type="button" id="qNo">Keep playing</button><button class="btn danger" type="button" id="qYes">End game</button></div>`, sh => {
       $('#qNo', sh).onclick = closeSheet; $('#qYes', sh).onclick = () => { closeSheet(); store.del('current'); leavePlay(); };

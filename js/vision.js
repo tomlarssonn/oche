@@ -794,8 +794,8 @@
       this.geo = { Hib, Hbi, roi, mask, area: face.count, f, cam, mergePx };
       this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
-    rebase() { this.stable = 0; this.turnPx = null; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
-    setMode(m) { if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
+    rebase() { this.stable = 0; this.turnPx = null; this.withDarts = null; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
+    setMode(m) { if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
 
     grabFull() {
       this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
@@ -945,6 +945,13 @@
       if (++this.stable < this.stableNeeded) { this.emitDiag({ minPx }); return; }
       // A check when a game or turn starts, and whenever the whole view looks different while still
       if (this.alignCheck) { this.alignCheck = false; const r = this.tryAlign(true); if (r && r.moved) return; }
+      // Darts pulled? Second check besides 'looks like the empty board again': where the darts were, the picture has
+      // changed back towards the empty board, while the rest of the board still looks as it did with the darts in.
+      // Catches pulls the first check misses (a changed light, fibres or holes left behind, an old empty picture).
+      if (this.mode === 'removal' && this.pulledCheck(F, thr, minPx, W, H)) {
+        this.empty = F.slice(); this.ref = F.slice(); this.withDarts = null;
+        this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared'); return;
+      }
       const nAll = diffTol3(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, thr, W, H);
       this.diagChange = nAll; this.emitDiag({ minPx });
       if (nAll > maxPx) {
@@ -987,6 +994,22 @@
       return this.detect(F, thr, minPx, maxPx, W, H);
     }
   }
+  Vision.prototype.pulledCheck = function (F, thr, minPx, W, H) {
+    const D = this.turnPx, WD = this.withDarts, g = this.geo;
+    if (!D || !WD || D.length !== W * H || WD.length !== F.length || !this.empty || this.empty.length !== F.length) return false;
+    let nD = 0; for (let i = 0; i < D.length; i++) nD += D[i];
+    if (nD < minPx) return false;
+    const bW = new Uint8Array(W * H), bE = new Uint8Array(W * H);
+    diffTol3(F, WD, g.mask, thr, W, H, bW); diffTol3(F, this.empty, g.mask, thr, W, H, bE);
+    let gone = 0, back = 0, outside = 0;
+    for (let i = 0; i < D.length; i++) {
+      if (D[i]) { if (bW[i]) gone++; if (!bE[i]) back++; }
+      else if (bW[i]) outside++;
+    }
+    const ok = gone >= nD * 0.6 && back >= nD * 0.55 && outside < Math.max(minPx * 3, nD * 0.5);
+    this.pullDiag = { nD, gone, back, outside, ok };
+    return ok;
+  };
   // Find new darts: the frame F against the reference (the board just before). Separate from tick so that saved
   // detections can be replayed exactly with the same code.
   Vision.prototype.detect = function (F, thr, minPx, maxPx, W, H) {
@@ -1006,7 +1029,7 @@
       this.turnPx = this.turnPx || new Uint8Array(W * H);
       if (this.turnPx.length !== W * H) this.turnPx = new Uint8Array(W * H);
       const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
-      this.prevTurn = this.turnPx.slice();
+      this.prevTurn = this.turnPx.slice(); this.withDarts = F;   // the board with this turn's darts in (for spotting their removal)
       for (const px of found) for (const p of px) this.turnPx[p] = 1;
       if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
       for (const px of fresh.slice(0, 3)) {
@@ -1055,7 +1078,7 @@
       this.ref = F.slice();
       this.last = { darts, at: Date.now() };
       this.setStatus('watching');
-      this.emit('darts', darts);
+      if (darts.length) this.emit('darts', darts);   // only off-board changes (an arm, a shadow): nothing to report
     }
   };
   // ---- Wire check --------------------------------------------------------------------------------------------

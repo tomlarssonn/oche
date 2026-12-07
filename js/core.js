@@ -103,20 +103,44 @@
     for (const d of SINGLE_DARTS) if (d.value === v) return d;
     return null;
   }
+  // Recommended route to finish from rem with the darts left: every combination of aimed darts is tried and the
+  // easiest one wins: fewest darts, then a good finishing double (D20, D16 … bull last), then setup darts that are
+  // big targets (singles before trebles, T20/T19 before small trebles, bull only when needed).
+  const ALL_TARGETS = (() => { const l = []; for (let n = 1; n <= 20; n++) for (let m = 1; m <= 3; m++) l.push(dart(n, m)); l.push(dart(25, 1), dart(25, 2)); return l; })();
+  const TREB_RANK = [20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+  function setupCost(d, last) {
+    if (d.seg === 25) return d.mult === 2 ? 40 : 45;
+    if (d.mult === 1) return last ? 0 : 2 + (20 - d.seg) * 0.05;     // a single: the big, easy part of the bed
+    if (d.mult === 3) return 6 + TREB_RANK.indexOf(d.seg) * 2.5;
+    return 30;                                                         // a double as a setup dart: avoid
+  }
+  function finishCost(d, doubleOut) {
+    if (doubleOut) { const i = DOUBLE_PREF.findIndex(x => x.seg === d.seg && x.mult === d.mult); return i < 0 ? null : i * 2.5; }
+    if (d.mult === 1) return d.seg === 25 ? 30 : 0;
+    if (d.mult === 3) return 8 + TREB_RANK.indexOf(d.seg) * 1.5;
+    return d.seg === 25 ? 40 : 12;
+  }
+  const coCache = {};
   function checkout(rem, darts, doubleOut) {
-    if (rem < 2 || rem > 170 || darts < 1) return null;
-    const finish = (r) => doubleOut ? DOUBLE_PREF.find(d => d.value === r) : setupDart(r) || DOUBLE_PREF.find(d => d.value === r);
-    const one = finish(rem); if (one) return [one];
-    if (darts >= 2) {
-      for (const d of DOUBLE_PREF) { const s = setupDart(rem - d.value); if (s && rem - d.value > 0) return [s, d]; }
-    }
-    if (darts >= 3) {
-      for (const f of SINGLE_DARTS) {
-        const left = rem - f.value; if (left < 2) continue;
-        for (const d of DOUBLE_PREF) { const s = setupDart(left - d.value); if (s && left - d.value > 0) return [f, s, d]; }
+    if (rem < (doubleOut ? 2 : 1) || rem > 170 || darts < 1) return null;
+    const key = rem + ':' + darts + ':' + (doubleOut ? 1 : 0);
+    if (key in coCache) return coCache[key];
+    let best = null, bestC = Infinity;
+    const finals = ALL_TARGETS.map(d => [d, finishCost(d, doubleOut)]).filter(x => x[1] != null);
+    const go = (left, route, cost) => {
+      for (const [f, fc] of finals) if (f.value === left) { const c = route.length * 1000 + cost + fc; if (c < bestC) { bestC = c; best = route.concat([f]); } }
+      if (route.length + 1 >= darts) return;
+      for (const d of ALL_TARGETS) {
+        const l2 = left - d.value; if (l2 < (doubleOut ? 2 : 1)) continue;
+        if ((route.length + 1) * 1000 + cost >= bestC) continue;
+        go(l2, route.concat([d]), cost + setupCost(d, false));
       }
-    }
-    return null;
+    };
+    go(rem, [], 0);
+    // throw order: trebles first (big ones first), then the bull, then singles; the finishing dart stays last
+    const ord = d => d.mult === 3 ? TREB_RANK.indexOf(d.seg) : d.seg === 25 ? 30 : 40 + (20 - d.seg);
+    if (best && best.length > 1) best = best.slice(0, -1).sort((a, b) => ord(a) - ord(b)).concat(best.slice(-1));
+    return (coCache[key] = best);
   }
 
   /* ---------- Game engines (state is derived by replaying the dart log) ---------- */
@@ -209,7 +233,7 @@
       }
       if (S.turn.length === 3 || forcedEnd(game, i)) endTurn(false);
     });
-    S.hint = (!S.over && o.doubleOut && S.opened[S.cur]) ? checkout(S.rem[S.cur], 3 - S.turn.length, true) : null;
+    S.hint = (!S.over && S.opened[S.cur]) ? checkout(S.rem[S.cur], 3 - S.turn.length, !!o.doubleOut) : null;
     return S;
   }
 
