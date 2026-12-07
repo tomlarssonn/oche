@@ -1521,7 +1521,7 @@
     const width = (k) => lo.has(k) ? hi.get(k) - lo.get(k) + 1 : 0;
     const ws = []; for (let k = 0; k <= span * 0.45; k++) ws.push(width(k));
     const Wb = ws.slice().sort((a, b) => a - b)[Math.floor(ws.length * 0.7)];
-    if (!(Wb >= 3)) return null;
+    if (!(Wb >= ((this.trace || {}).minWb || 2.5))) return null;
     let sh = -1; for (let k = 0; k < span * 0.5; k++) if (width(k) >= 0.55 * Wb && width(k + 1) >= 0.55 * Wb) { sh = k; break; }
     if (sh < 0) return null;
     const ox = g.roi.x, oy = g.roi.y, B = [tip.x + ax * sh + ox, tip.y + ay * sh + oy];
@@ -1545,7 +1545,7 @@
     // the wide part must really be a barrel (~7 mm across at that distance), not just the base of the point
     // (happens when most of the barrel sticks out past the board edge, outside the watched area)
     const lamB = (P * u[2] - C[2]) / D1[2], wExp = cam.f * 6.5 / lamB;
-    if (!(Wb >= 0.55 * wExp)) return null;
+    if (!(Wb >= ((this.trace || {}).wbRel || 0.35) * wExp)) return null;   // the barrel measures thin over black (its edges blend in)
     if (Wb > 2.4 * wExp) return { hidden: true };     // far wider than a barrel: we only see the flights
     // A dark barrel on a black segment barely differs from the board pixel by pixel, so the changed area can stop
     // part-way along the barrel. Averaged over the barrel's width it still stands out: follow it to its real front.
@@ -1620,7 +1620,17 @@
     if (seen >= e.len) return ext > 0 ? Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' }) : res;
     if (ext > 0) {
       // followed the point further on: that's the tip, unless it's still clearly short of a whole point
-      if (!TR.noFullDark && dark && total < e.len) return Object.assign(res, { x: out.x - ax * (e.len - seen), y: out.y - ay * (e.len - seen), how: 'traced' });
+      // the point faded out: give it its full length only if it faded into a dark field (where it can hide). If the board
+      // right past where it faded is light, a dark point would show there: it really ends where it faded.
+      const fx = out.x - ax * (seen + ext), fy = out.y - ay * (seen + ext);
+      let fb = 0, fc = 0; for (let k = 1; k <= 3; k++) { const xx = Math.round(fx - ax * k), yy = Math.round(fy - ay * k); if (xx >= 0 && yy >= 0 && xx < w && yy < g.roi.h) { fb += R[yy * w + xx]; fc++; } }
+      // and what the faint point ran over: on a light (cream) field a point shows clearly to its very end, so where it
+      // faded is its end; on a ring (green, red) or black it is harder to see and may go on unseen
+      let tb = 0, tc = 0; for (let k = 0; k <= seen + ext; k++) { const xx = Math.round(out.x - ax * k), yy = Math.round(out.y - ay * k); if (xx >= 0 && yy >= 0 && xx < w && yy < g.roi.h) { tb += R[yy * w + xx]; tc++; } }
+      const trailLight = tc && tb / tc >= light * (TR.trailLight || 0.75);
+      const fadeDark = TR.fadeAny || ((!fc || fb / fc < light * 0.45) && !trailLight);
+      if (TR.dbgPF) console.log('FADE', JSON.stringify({trail: tc && tb / tc, seen, ext, elen: e.len, fb: fc && fb / fc, light, fadeDark, ox: out.x, oy: out.y, fx, fy}));
+      if (!TR.noFullDark && dark && fadeDark && total < e.len) return Object.assign(res, { x: out.x - ax * (e.len - seen), y: out.y - ay * (e.len - seen), how: 'traced' });
       if (total >= 0.6 * e.len) return Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' });
     } else if (dark ? seen >= 0.75 * e.len : seen >= 0.9 * e.len) {
       // nothing more to see: most of the point is in view, so it really ends there (e.g. right at a wire)

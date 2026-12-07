@@ -610,7 +610,7 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 /* overlay + drawer */
 .scrim{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;opacity:0;pointer-events:none;transition:opacity .2s ease}
 .scrim.on{opacity:1;pointer-events:auto}
-.sheet{width:min(100%,560px);max-height:88vh;overflow:auto;background:var(--surface);border:1px solid var(--line-strong);border-bottom:0;border-radius:20px 20px 0 0;padding:24px 20px calc(24px + env(safe-area-inset-bottom,0px));transform:translateY(24px);transition:transform .35s var(--ease)}
+.sheet{width:min(100%,560px);max-height:88vh;max-height:88dvh;overflow:auto;background:var(--surface);border:1px solid var(--line-strong);border-bottom:0;border-radius:20px 20px 0 0;padding:24px 20px calc(24px + env(safe-area-inset-bottom,0px));transform:translateY(24px);transition:transform .35s var(--ease)}
 .scrim.on .sheet{transform:none}
 .sheet h3{font-size:24px;font-weight:300;letter-spacing:-.02em;margin:0 0 4px;line-height:1.2}
 .sheet p.lead{margin:0 0 20px;color:var(--muted);font-size:14px}

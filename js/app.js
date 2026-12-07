@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.18';
+  const VERSION = '0.10.19';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -102,8 +102,12 @@
   const scrim = $('#scrim'), sheet = $('#sheet');
   let sheetReturn = null;
   function openSheet(html, bind) {
-    sheetReturn = document.activeElement; sheet.innerHTML = html; scrim.classList.add('on'); scrim.dataset.opened = Date.now();
+    sheetReturn = document.activeElement; sheet.innerHTML = html; sheet.scrollTop = 0; scrim.classList.add('on'); scrim.dataset.opened = Date.now();
     bind && bind(sheet); const f = sheet.querySelector('button'); f && f.focus({ preventScroll: true });
+    // the sheet starts at its top every time (it is reused: an earlier, longer sheet may have been scrolled), and if its
+    // buttons still end up below the screen's edge (iOS toolbars), scroll them into view
+    requestAnimationFrame(() => { sheet.scrollTop = 0; const btns = sheet.querySelectorAll('.row .btn'), last = btns[btns.length - 1];
+      if (last && last.getBoundingClientRect().bottom > (window.visualViewport ? visualViewport.height : innerHeight) && sheet.scrollHeight <= sheet.clientHeight + 4) sheet.style.maxHeight = (window.visualViewport ? visualViewport.height : innerHeight) * 0.85 + 'px'; });
   }
   function closeSheet() { scrim.classList.remove('on'); if (sheetReturn && sheetReturn.focus) sheetReturn.focus({ preventScroll: true }); }
   // ignore the tail of the tap that opened the sheet (it would otherwise land on the backdrop and close it)
