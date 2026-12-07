@@ -1636,6 +1636,22 @@
       // nothing more to see: most of the point is in view, so it really ends there (e.g. right at a wire)
       return res;
     }
+    // No adding a point across light board: if the dart visibly ends and the board right after that end is a light field
+    // where nothing changed, a dark point would show there, so there is no more point: the visible end is the tip.
+    // (Only stops this one jump; a point that runs straight into a dark field still gets its length.)
+    if (F && !TR.noLightStop) {
+      const ex = out.x - ax * ext, ey = out.y - ay * ext, reach = Math.max(1, e.len - seen - ext);
+      const still = (u, v) => {   // light board, unchanged (edge-tolerant, across a 3 px band)
+        for (const o of [-1, 0, 1]) { const xx = Math.round(u + sx * o), yy = Math.round(v + sy * o);
+          if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) return false;
+          if (R[yy * w + xx] < light * (TR.stopLight || 0.45)) return false;
+          let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+          const f = F[yy * w + xx]; if (Math.max(f - mx, mn - f, 0) > (TR.stopQuiet || 8)) return false; }
+        return true; };
+      let run = 0; for (let k = 1; k <= Math.min(reach, 12); k++) { if (still(ex - ax * k, ey - ay * k)) run++; else break; }
+      if (TR.dbgPF) console.log('LIGHTSTOP', run, reach.toFixed(1));
+      if (run >= Math.min(3, reach)) return Object.assign(res, { x: ex, y: ey, how: 'traced', lightStop: true });
+    }
     // the point is hidden: project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
     return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
   };
