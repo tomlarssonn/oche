@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.13';
+  const VERSION = '0.10.14';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,10 +14,10 @@
   const colOf = (p, k) => COLORS[(p && p.c != null ? p.c : k) % 8];
   const COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', 'var(--c7)', 'var(--c8)'];
   const GAMES = {
-    x501: { name: '501', desc: 'Double out, legs and sets', type: 'x01', start: 501 },
-    x301: { name: '301', desc: 'The shorter X01 game', type: 'x01', start: 301 },
+    x01: { name: 'X01', desc: '501 or 301, legs and sets', type: 'x01' },
     atc: { name: 'Around the Clock', desc: '1 to 20, then the bull', type: 'atc' },
-    killer: { name: 'Killer', desc: 'Win your number, then take lives', type: 'killer' }
+    killer: { name: 'Killer', desc: 'Win your number, then take lives', type: 'killer' },
+    prec: { name: 'Precision', desc: 'Closest to a random target', type: 'prec' }
   };
 
   /* ---------- storage ---------- */
@@ -26,10 +26,14 @@
     set(k, v) { try { localStorage.setItem('oche.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this phone (storage full?)'); return false; } },
     del(k) { try { localStorage.removeItem('oche.' + k); } catch (e) { } }
   };
-  let settings = Object.assign({ cal: null, lenSamples: [], pointSamples: [], thr: 14, minSize: 12, voice: true, awake: true, game: 'x501',
-    opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true, start: 'double', hit: 'd', numbers: 'throw' },
+  let settings = Object.assign({ cal: null, lenSamples: [], pointSamples: [], thr: 14, minSize: 12, voice: true, awake: true, game: 'x01',
+    opts: { doubleOut: true, doubleIn: false, legs: 1, sets: 0, bull: true, skip: false, lives: 3, trebles: false, ownHurts: true, start: 'double', hit: 'd', numbers: 'throw', x01start: 501, precT: true, precD: true, precB: true, precRounds: 10 },
     bull: true, useCam: false }, store.get('settings', {}));
   if (settings.opts && !settings.opts.hit) { settings.opts.hit = settings.opts.trebles ? 'dt' : 'd'; settings.opts.start = settings.opts.start || 'double'; settings.opts.numbers = settings.opts.numbers || 'throw'; }
+  // 501 and 301 became one X01 game with a start-score setting; Precision added later
+  if (settings.game === 'x501' || settings.game === 'x301') { settings.opts.x01start = settings.game === 'x301' ? 301 : 501; settings.game = 'x01'; }
+  ['precT', 'precD', 'precB'].forEach(k => { if (settings.opts[k] == null) settings.opts[k] = true; });
+  if (!settings.opts.x01start) settings.opts.x01start = 501; if (!settings.opts.precRounds) settings.opts.precRounds = 10;
   if (settings.thr === 26) settings.thr = 14;   // old default, before stabilisation
   let roster = store.get('roster', []);
   let history = store.get('history', []);
@@ -178,7 +182,7 @@
     const vb = opts.zoom ? `-${opts.zoom} -${opts.zoom} ${opts.zoom * 2} ${opts.zoom * 2}` : '-230 -230 460 460';
     const k = opts.zoom ? opts.zoom / 230 : 1, r = 10 * k;
     const mk = marks.map(m => `<g class="mk${m.old ? ' old' : ''}${m.fresh ? ' fresh' : ''}"><circle cx="${m.x.toFixed(1)}" cy="${(-m.y).toFixed(1)}" r="${r.toFixed(2)}" fill="${m.color}" style="stroke-width:${1.6 * k}"/>${m.label ? `<text x="${m.x.toFixed(1)}" y="${(-m.y).toFixed(1)}" style="font-size:${11 * k}px">${m.label}</text>` : ''}${m.dist != null ? `<text class="dist" x="${m.x.toFixed(1)}" y="${(-m.y - r * 1.9).toFixed(1)}" style="font-size:${14 * k}px">${esc(m.dist)}</text>` : ''}</g>`).join('');
-    host.innerHTML = `<svg class="board" viewBox="${vb}" role="img" aria-label="Dartboard. Tap where the dart landed."><g>${boardSVG()}</g>${mk}</svg>`;
+    host.innerHTML = `<svg class="board" viewBox="${vb}" role="img" aria-label="Dartboard. Tap where the dart landed."><g>${boardSVG()}</g>${opts.target ? targetPath(opts.target) : ''}${mk}</svg>`;
     const svg = host.firstChild;
     svg.addEventListener('click', e => {
       if (!opts.onTap) return;
@@ -311,7 +315,7 @@
       : camOk ? 'Darts are found and scored automatically' : 'Calibrate it in the Camera tab first';
   }
   function renderRules() {
-    if (!GAMES[settings.game]) settings.game = 'x501';
+    if (!GAMES[settings.game]) settings.game = 'x01';
     const g = GAMES[settings.game], o = settings.opts, box = $('#ruleOpts'); box.innerHTML = '';
     const tgl = (key, label, help) => { const r = document.createElement('div'); r.className = 'opt';
       r.innerHTML = `<div>${label}<small>${help}</small></div><input type="checkbox" class="tgl" aria-label="${esc(label)}"${o[key] ? ' checked' : ''}>`;
@@ -320,10 +324,16 @@
       r.innerHTML = `<div>${label}<small>${help}</small></div>`; const el = dropdown(options, o[key], v => { o[key] = v; saveSettings(); if (after) after(); });
       if (wide) el.classList.add('wide'); r.appendChild(el); box.appendChild(r); };
     if (g.type === 'x01') {
+      dd('x01start', 'Start score', 'Each player counts down from this', [{ v: 501, t: '501' }, { v: 301, t: '301' }]);
       tgl('doubleOut', 'Double out', 'Finish on a double or the bull');
       tgl('doubleIn', 'Double in', 'Scoring starts with a double');
       dd('legs', 'Legs', 'Legs needed to win' + (o.sets ? ' a set' : ''), [1, 2, 3, 4, 5, 6, 7].map(n => ({ v: n, t: n === 1 ? '1 leg' : `First to ${n}` })));
       dd('sets', 'Sets', 'Play sets of legs', [0, 2, 3, 4, 5].map(n => ({ v: n, t: n ? `First to ${n}` : 'No sets' })));
+    } else if (g.type === 'prec') {
+      const kinds = () => { if (!o.precT && !o.precD && !o.precB) { o.precT = true; saveSettings(); renderRules(); toast('At least one kind of target is needed'); } };
+      [['precT', 'Trebles', 'T1 to T20'], ['precD', 'Doubles', 'D1 to D20'], ['precB', 'Bull', 'The bullseye']].forEach(([k, l, h]) => {
+        tgl(k, l, h); box.lastChild.querySelector('input').addEventListener('change', kinds); });
+      dd('precRounds', 'Rounds', 'Hit = 0 mm, off the board = 100 mm', [5, 10, 15].map(n => ({ v: n, t: `${n} rounds` })), true);
     } else if (g.type === 'atc') {
       tgl('bull', 'Finish on the bull', 'After 20, hit the bull to win');
       tgl('skip', 'Doubles and trebles skip ahead', 'A double moves you on 2 numbers, a treble 3');
@@ -376,6 +386,7 @@
   $('#optCam').onchange = e => { settings.useCam = e.target.checked; saveSettings(); };
 
   function gameTitle(g) {
+    if (g.type === 'prec') return `Precision · ${(g.opts.targets || []).length || g.opts.rounds} rounds`;
     if (g.type === 'x01') return `${g.opts.start}` + (g.opts.sets ? ` · first to ${g.opts.sets} sets` : g.opts.legs > 1 ? ` · first to ${g.opts.legs} legs` : '');
     return g.type === 'atc' ? 'Around the Clock' : 'Killer' + (g.opts && g.opts.start === 'count' ? ' · count up' : '');
   }
@@ -386,7 +397,9 @@
     if (!picked.length) return setupError('Add or pick at least one player.');
     if (g.type === 'killer' && picked.length < 2) return setupError('Killer needs at least two players.');
     const players = picked.map((id, i) => ({ id, name: roster.find(p => p.id === id).name, c: i }));
-    const opts = g.type === 'x01' ? { start: g.start, doubleOut: settings.opts.doubleOut, doubleIn: settings.opts.doubleIn, legs: settings.opts.legs, sets: settings.opts.sets }
+    const so = settings.opts;
+    const opts = g.type === 'prec' ? { kinds: { t: !!so.precT, d: !!so.precD, b: !!so.precB }, rounds: so.precRounds || 10 }
+      : g.type === 'x01' ? { start: so.x01start || 501, doubleOut: settings.opts.doubleOut, doubleIn: settings.opts.doubleIn, legs: settings.opts.legs, sets: settings.opts.sets }
       : g.type === 'atc' ? { bull: settings.opts.bull, skip: settings.opts.skip } : { lives: settings.opts.lives, start: settings.opts.start, hit: settings.opts.hit, ownHurts: settings.opts.ownHurts, numbers: settings.opts.numbers };
     await beginGame({ type: g.type, opts, players }, g.type !== 'killer' && settings.bull && players.length > 1, camConfigured() && settings.useCam);
   });
@@ -519,6 +532,7 @@
   /* ======================= MATCH ======================= */
   function startMatch(game) {
     game.order = game.players.map((_, i) => i);
+    if (game.type === 'prec') game.opts = Object.assign({}, game.opts, { targets: O.precTargets(game.opts.kinds, game.opts.rounds || 10) });   // new targets every game
     if (game.type === 'killer' && !game.numbers) {
       const pool = Array.from({ length: 20 }, (_, i) => i + 1).sort(() => Math.random() - .5);
       game.numbers = game.players.map((_, i) => pool[i]);
@@ -527,7 +541,7 @@
     if (play.useCam) vision.setMode('watch');
     persist(); enterPlay(); renderMatch();
     const S = O.replay(game);
-    speak(`${game.players[S.cur].name}, game on`);
+    speak(`${game.players[S.cur].name}, game on` + (game.type === 'prec' ? `. First target, ${sayTarget(S.target)}` : ''));
   }
   function enterPlay() {
     document.body.classList.add('playing'); keepAwake(true);
@@ -606,6 +620,12 @@
       if (e.type === 'progress') speak(String(e.n));
       if (e.type === 'life' && e.by === e.player) { banner(`${name(e.player)} hit their own double`, 'Loses a life', 'bust'); speak('Ouch'); }
       if (e.type === 'out') banner(`${name(e.player)} is out`, '', 'bust');
+      if (e.type === 'prec') {
+        const t = g.opts.targets[e.round];
+        if (e.hit) { banner(`${name(e.player)} hits ${O.label(t)}`, '0 mm'); speak('Hit!'); }
+        else { banner(`${name(e.player)}: ${mm(e.dist)}`, e.dist >= O.PREC_MISS ? 'No dart on the board' : `Closest dart to ${O.label(t)}`); speak(e.dist >= O.PREC_MISS ? 'Missed the board' : `${Math.round(e.dist)} millimetres`); }
+        if (!S.over && S.round > e.round) setTimeout(() => speak(`Next target, ${sayTarget(S.target)}`), 1500);
+      }
     });
     if (g.type === 'x01' && turnEnded && !evs.some(e => e.type === 'bust' || e.type === 'leg' || e.type === 'set' || e.type === 'match')) {
       const t = S.lastTurn.total; callScore(t); if (t === 180) banner('180!', name(S.lastTurn.player));
@@ -661,12 +681,23 @@
     return { id: r.id, type: r.type, opts: r.opts, players: r.players, order: r.order, numbers: r.numbers, created: r.created, finished: r.finished,
       darts: r.darts.map(d => Object.assign(O.dart(d.s, d.m), d.x != null ? { x: d.x, y: d.y } : {}, d.c ? { src: 'cam' } : {})) };
   }
+  const mm = v => nf1.format(v) + ' mm';
+  const sayTarget = t => !t ? '' : t.seg === 25 ? 'the bull' : `${t.mult === 3 ? 'treble' : 'double'} ${t.seg}`;
+  function targetPath(t) {
+    if (!t) return '';
+    const R = O.R; if (t.seg === 25) return `<circle class="tgt" r="${R.bull}"/>`;
+    const c = O.segAngle(t.seg) * Math.PI / 180, a0 = c - Math.PI / 20, a1 = c + Math.PI / 20;
+    return `<path class="tgt" d="${t.mult === 3 ? wedge(R.tripleIn, R.tripleOut, a0, a1) : wedge(R.doubleIn, R.doubleOut, a0, a1)}"/>`;
+  }
   function resultTable(g, S) {
     const sm = O.summary(g, S);
     let head, row;
     if (g.type === 'x01') {
       head = '<th>Player</th><th class="num">Avg</th><th class="num">F9</th><th class="num">Out</th><th class="num">180s</th><th class="num">' + (g.opts.sets ? 'Sets' : 'Legs') + '</th>';
       row = s => `<td class="num">${nf1.format(s.avg)}</td><td class="num">${nf1.format(s.f9)}</td><td class="num">${s.co == null ? '—' : nf0.format(s.co) + '%'}</td><td class="num">${s.n180}</td><td class="num">${g.opts.sets ? s.sets : s.legs}</td>`;
+    } else if (g.type === 'prec') {
+      head = '<th>Player</th><th class="num">Total</th><th class="num">Avg</th><th class="num">Best</th><th class="num">Hits</th>';
+      row = s => `<td class="num">${mm(s.total)}</td><td class="num">${mm(s.avg)}</td><td class="num">${s.best == null ? '—' : mm(s.best)}</td><td class="num">${s.hits}</td>`;
     } else if (g.type === 'atc') {
       head = '<th>Player</th><th class="num">Darts</th><th class="num">Hits</th><th class="num">Hit rate</th>';
       row = s => `<td class="num">${s.darts}</td><td class="num">${s.hits}</td><td class="num">${nf0.format(s.rate)}%</td>`;
@@ -688,6 +719,10 @@
         big = S.rem[k];
         const st = S.stats[k], avg = st.darts ? nf1.format(st.points / st.darts * 3) : '—';
         meta = `${g.opts.sets ? `<span>Sets <b>${S.sets[k]}</b></span>` : ''}${g.opts.legs > 1 || g.opts.sets ? `<span>Legs <b>${S.legs[k]}</b></span>` : ''}<span>Avg <b>${avg}</b></span>${!S.opened[k] ? '<span>Needs a double</span>' : ''}`;
+      } else if (g.type === 'prec') {
+        const n = S.stats[k].visits.length;
+        big = `${nf1.format(S.total[k])}<small class="unit">mm</small>`;
+        meta = `<span>Avg <b>${n ? nf1.format(S.total[k] / n) : '—'}</b></span><span>Hits <b>${S.hits[k]}</b></span>`;
       } else if (g.type === 'atc') {
         big = S.pos[k] >= S.seq.length ? 'Done' : (S.seq[S.pos[k]] === 25 ? 'Bull' : S.seq[S.pos[k]]);
         meta = `<span>Target</span><span>Hits <b>${S.stats[k].hits}</b></span>`;
@@ -701,8 +736,10 @@
     }).join('');
 
     const T = shownTurn(S);
+    // Precision: each dart's distance from the target (a hit shows the target)
+    const slotText = (d, idx) => { const r = g.type === 'prec' && S.dartRes ? S.dartRes[idx] : null; return !r ? O.label(d) : r.hit ? O.label(d) : r.dist >= O.PREC_MISS ? 'Miss' : `${Math.round(r.dist)} mm`; };
     const slots = [0, 1, 2].map(j => { const d = T.darts[j], idx = T.base + j;
-      return `<button class="slot${d ? ' filled' : ''}${play.sel === idx ? ' sel' : ''}${d && idx === play.fresh ? ' new' : ''}" type="button" ${d ? `data-idx="${idx}" aria-label="Dart ${j + 1}: ${O.label(d)}. Tap to change it."` : `aria-label="Dart ${j + 1}: not thrown" disabled`}>${d ? O.label(d) : '–'}</button>`; }).join('');
+      return `<button class="slot${d ? ' filled' : ''}${play.sel === idx ? ' sel' : ''}${d && idx === play.fresh ? ' just' : ''}" type="button" ${d ? `data-idx="${idx}" aria-label="Dart ${j + 1}: ${O.label(d)}. Tap to change it."` : `aria-label="Dart ${j + 1}: not thrown" disabled`}>${d ? slotText(d, idx) : '–'}</button>`; }).join('');
     const total = T.darts.reduce((a, d) => a + d.value, 0);
     const sumLabel = g.type === 'x01' ? (T.bust ? 'Bust' : total) : (T.darts.length ? total : '–');
     $('#turn').innerHTML = slots + (g.type === 'x01' ? `<div class="sum"><small>Visit</small>${sumLabel}</div>` : '');
@@ -719,12 +756,14 @@
       else { const pre = S.hitRule === 'any' ? '' : 'D', tg = g.players.map((_, k) => k).filter(k => k !== c && !S.out[k]);
         hint.innerHTML = `<span>${nm} aims at</span>` + tg.map(k => `<span class="pill boxed" title="${esc(g.players[k].name)}">${pre}${S.numbers[k]}</span>`).join(''); }
     }
+    else if (g.type === 'prec' && !S.over) hint.innerHTML = `<span>Round ${S.round + 1} of ${S.rounds}</span><span class="pill ok boxed">${O.label(S.target)}</span>`
+      + (S.turnBest && S.turn.length ? `<span>Closest ${S.turnBest.hit ? '<b>hit</b>' : mm(S.turnBest.dist)}</span>` : play.waiting && S.lastTurn ? `<span>${esc(g.players[S.lastTurn.player].name)}: ${S.lastTurn.hit ? 'hit' : mm(S.lastTurn.dist)}</span>` : '');
     else if (g.type === 'atc' && !S.over) hint.innerHTML = `<span>${esc(g.players[S.cur].name)} needs</span><span class="pill ok boxed">${S.target === 25 ? 'Bull' : S.target}</span>`;
     else hint.innerHTML = '';
     const sm = $('#selMiss'); if (sm) sm.onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
 
     const marks = T.darts.map((d, j) => { const p = dartPos(d); return p ? { x: p.x, y: p.y, color: colOf(g.players[T.player], T.player), label: j + 1, fresh: T.base + j === play.fresh } : null; }).filter(Boolean);
-    drawBoard($('#mBoard'), marks, { onTap: (x, y) => matchAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })) });
+    drawBoard($('#mBoard'), marks, { target: g.type === 'prec' && !S.over ? S.target : null, onTap: (x, y) => matchAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })) });
     play.fresh = -1;
     renderMatchState(S);
     // a finished game: the buttons under the board become End game / Play again
@@ -741,10 +780,11 @@
     if (S.over) { el.className = 'state win'; el.textContent = `${g.players[S.winner].name} wins`; return; }
     if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : `Turn over · tap the board for ${nm}'s first dart`; return; }
     el.className = 'state go';
-    if (!play.useCam) { el.textContent = `${nm} to throw — tap where each dart lands`; return; }
+    const at = g.type === 'prec' && S.target ? ` at ${O.label(S.target)}` : '';
+    if (!play.useCam) { el.textContent = `${nm} to throw${at} — tap where each dart lands`; return; }
     const st = vision.status;
     el.textContent = st === 'frozen' ? 'The camera picture stopped updating — close and reopen the app' : st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
-      : `${nm} to throw · dart ${Math.min(3, S.turn.length + 1)}`;
+      : `${nm} to throw${at} · dart ${Math.min(3, S.turn.length + 1)}`;
   }
 
   $('#mUndo').onclick = () => {
@@ -1146,7 +1186,7 @@
     if (!ids.includes(statPlayer)) statPlayer = ids[0];
     const nameOf = id => { const p = roster.find(x => x.id === id); if (p) return p.name; for (const r of history) { const q = r.players.find(x => x.id === id); if (q) return q.name; } return '?'; };
     const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, n180: 0, n140: 0, n100: 0, best: 0, series: [] },
-      a: { games: 0, wins: 0, best: 0, hits: 0, darts: 0 }, k: { games: 0, wins: 0, taken: 0 } };
+      a: { games: 0, wins: 0, best: 0, hits: 0, darts: 0 }, k: { games: 0, wins: 0, taken: 0 }, p: { games: 0, wins: 0, rounds: 0, mm: 0, hits: 0, bestRound: null, bestAvg: null } };
     history.slice().reverse().forEach(r => {
       const k = r.players.findIndex(p => p.id === statPlayer); if (k < 0) return;
       const g = fromRec(r), S = O.replay(g), st = S.stats[k], won = S.winner === k;
@@ -1156,6 +1196,9 @@
         if (st.darts) x.series.push({ v: st.points / st.darts * 3, t: r.finished }); }
       if (g.type === 'atc') { const a = A.a; a.games++; a.wins += won; a.hits += st.hits; a.darts += st.darts; if (won) a.best = a.best ? Math.min(a.best, st.darts) : st.darts; }
       if (g.type === 'killer') { const q = A.k; q.games++; q.wins += won; q.taken += st.lifeTaken; }
+      if (g.type === 'prec') { const q = A.p, n = st.visits.length; q.games++; q.wins += won; q.rounds += n; q.mm += S.total[k]; q.hits += S.hits[k];
+        if (S.best[k] != null) q.bestRound = q.bestRound == null ? S.best[k] : Math.min(q.bestRound, S.best[k]);
+        if (n) q.bestAvg = q.bestAvg == null ? S.total[k] / n : Math.min(q.bestAvg, S.total[k] / n); }
     });
     const tileH = (lbl, val, unit) => `<div class="mini"><small>${lbl}</small><strong>${val}</strong>${unit ? `<span>${unit}</span>` : ''}</div>`;
     const x = A.x;
@@ -1170,6 +1213,9 @@
       <div class="kv">${tileH('Fastest finish', A.a.best || '—', A.a.best ? 'darts' : '')}${tileH('Hit rate', A.a.darts ? nf0.format(A.a.hits / A.a.darts * 100) : '—', A.a.darts ? '%' : '')}${tileH('Darts thrown', nf0.format(A.a.darts))}</div>`;
     if (A.k.games) html += `<div class="sub" style="margin-top:32px">Killer <small>${A.k.games} game${A.k.games === 1 ? '' : 's'}</small></div>
       <div class="kv">${tileH('Wins', A.k.wins)}${tileH('Lives taken', A.k.taken)}${tileH('Win rate', nf0.format(A.k.wins / A.k.games * 100), '%')}</div>`;
+    const P = A.p;
+    if (P.games) html += `<div class="sub" style="margin-top:32px">Precision <small>${P.games} game${P.games === 1 ? '' : 's'} · ${P.wins} won</small></div>
+      <div class="kv">${tileH('Average per round', P.rounds ? nf1.format(P.mm / P.rounds) : '—', P.rounds ? 'mm' : '')}${tileH('Best game average', P.bestAvg == null ? '—' : nf1.format(P.bestAvg), P.bestAvg == null ? '' : 'mm')}${tileH('Hit rate', P.rounds ? nf0.format(P.hits / P.rounds * 100) : '—', P.rounds ? '% of rounds' : '')}${tileH('Hits', P.hits)}${tileH('Rounds played', P.rounds)}</div>`;
     box.innerHTML = html;
     const host = $('#spSel'); const lab = document.createElement('label'); lab.textContent = 'Player'; host.appendChild(lab);
     host.appendChild(dropdown(ids.map(id => ({ v: id, t: nameOf(id) })), statPlayer, v => { statPlayer = v; renderStats(); }));

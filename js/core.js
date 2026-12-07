@@ -156,6 +156,7 @@
     if (T === 'x01') return replayX01(game);
     if (T === 'atc') return replayATC(game);
     if (T === 'killer') return replayKiller(game);
+    if (T === 'prec') return replayPrecision(game);
     throw new Error('Unknown game ' + T);
   }
 
@@ -306,6 +307,78 @@
 
   /* Killer numbers thrown with the other hand: each player throws until they hit a free number (1-20).
      throws: [{player, seg}] in order. Returns {done, numbers, thrower, last} */
+  /* Precision: every round a random target (treble, double or the bull); each player throws 3 darts at it and the
+     closest one counts: 0 mm if it is inside the target, otherwise the distance from the target's centre. A dart off
+     the board (or a Miss) counts PREC_MISS mm. Lowest total after all rounds wins. opts.targets holds the targets. */
+  const PREC_MISS = 100;
+  function precTargets(kinds, n, rnd) {
+    rnd = rnd || Math.random;
+    if (!kinds || (!kinds.t && !kinds.d && !kinds.b)) kinds = { t: 1, d: 1, b: 1 };
+    // weight the kinds evenly, whatever their number of targets
+    const ks = ['t', 'd', 'b'].filter(k => kinds[k]); const out = [];
+    for (let i = 0; i < n; i++) {
+      let t; do {
+        const k = ks[Math.floor(rnd() * ks.length)];
+        t = k === 'b' ? dart(25, 2) : dart(1 + Math.floor(rnd() * 20), k === 't' ? 3 : 2);
+      } while (out.length && label(out[out.length - 1]) === label(t) && !(ks.length === 1 && ks[0] === 'b'));   // no same target twice in a row (bull only: it has to repeat)
+      out.push({ seg: t.seg, mult: t.mult });
+    }
+    return out;
+  }
+  function targetCentre(t) {
+    if (t.seg === 25) return { x: 0, y: 0 };
+    const r = t.mult === 3 ? (R.tripleIn + R.tripleOut) / 2 : (R.doubleIn + R.doubleOut) / 2, a = segAngle(t.seg) * Math.PI / 180;
+    return { x: r * Math.cos(a), y: r * Math.sin(a) };
+  }
+  function precDist(d, t) {
+    // no position (the Miss button) or outside the board itself = PREC_MISS; a dart in the number ring outside the
+    // doubles scores nothing in other games but is on the board, so it is measured
+    if (!d || d.x == null || Math.hypot(d.x, d.y) > R.board) return { dist: PREC_MISS, hit: false };
+    if (d.seg === t.seg && d.mult === t.mult) return { dist: 0, hit: true };
+    const c = targetCentre(t);
+    return { dist: Math.min(PREC_MISS, Math.hypot(d.x - c.x, d.y - c.y)), hit: false };
+  }
+  function replayPrecision(game) {
+    const o = game.opts || {}, S = turnBase(game), n = S.n, T = o.targets || [];
+    S.rounds = T.length; S.round = 0; S.total = Array(n).fill(0); S.hits = Array(n).fill(0);
+    S.results = T.map(() => Array(n).fill(null));    // per round, per player: { dist, hit, dart }
+    S.best = Array(n).fill(null); S.dartRes = [];   // per dart in the log: { dist, hit }
+    let bestNow = null;
+    const endTurn = (i) => {
+      const p = S.cur, r = S.round, res = bestNow || { dist: PREC_MISS, hit: false, dart: -1 };
+      S.results[r][p] = res; S.total[p] += res.dist; if (res.hit) S.hits[p]++;
+      S.best[p] = S.best[p] == null ? res.dist : Math.min(S.best[p], res.dist);
+      S.stats[p].visits.push(res.dist);
+      S.events.push({ i, type: 'prec', player: p, round: r, dist: res.dist, hit: res.hit });
+      S.lastTurn = { player: p, darts: S.turn.slice(), dist: res.dist, hit: res.hit };
+      S.turn = []; bestNow = null;
+      S.cur = (S.cur + 1) % n;
+      if (S.cur === 0) {
+        S.round++;
+        if (S.round >= S.rounds) {
+          S.over = true;
+          // lowest total wins; a tie goes to more hits, then the better best round
+          let w = 0; for (let k = 1; k < n; k++) {
+            const a = S.total[k], b = S.total[w];
+            if (a < b - 0.05 || (Math.abs(a - b) <= 0.05 && (S.hits[k] > S.hits[w] || (S.hits[k] === S.hits[w] && S.best[k] < S.best[w])))) w = k;
+          }
+          S.winner = w; S.events.push({ i, type: 'match', player: w });
+        }
+      }
+    };
+    game.darts.forEach((d, i) => {
+      if (S.over || S.round >= S.rounds) return;
+      const p = S.cur, st = S.stats[p], t = T[S.round];
+      S.turn.push(d); st.darts++;
+      const r = precDist(d, t); r.dart = S.turn.length - 1; S.dartRes[i] = r;
+      if (!bestNow || r.dist < bestNow.dist) bestNow = r;
+      if (S.turn.length === 3 || forcedEnd(game, i)) endTurn(i);
+    });
+    S.target = S.over ? null : T[S.round] || null;
+    S.turnBest = bestNow;
+    return S;
+  }
+
   function numberThrow(nPlayers, throws) {
     const numbers = Array(nPlayers).fill(null); let k = 0, last = null;
     for (const t of throws) {
@@ -354,12 +427,13 @@
         highCo: st.highCo, n180: st.n180, n140: st.n140, n100: st.n100, bestLeg: st.bestLeg, legs: st.legsWon, sets: st.setsWon
       });
       if (game.type === 'atc') Object.assign(o, { hits: st.hits, rate: st.darts ? st.hits / st.darts * 100 : 0, pos: S.pos[k] });
+      if (game.type === 'prec') Object.assign(o, { total: S.total[k], avg: S.stats[k].visits.length ? S.total[k] / S.stats[k].visits.length : 0, best: S.best[k], hits: S.hits[k], rounds: S.stats[k].visits.length });
       if (game.type === 'killer') Object.assign(o, { taken: st.lifeTaken, lives: S.lives[k], number: S.numbers[k], killer: S.killer[k] });
       return o;
     });
   }
 
   const api = { R, ORDER, segAt, scoreAt, dart, label, pointFor, segAngle, homography, apply, invert, solve, CAL_TARGETS, CAL_NAMES,
-    checkout, replay, dartsLeft, bullOff, numberThrow, summary };
+    checkout, replay, dartsLeft, bullOff, numberThrow, summary, precTargets, precDist, targetCentre, PREC_MISS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Oche = api;
 })(typeof window !== 'undefined' ? window : this);
