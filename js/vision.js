@@ -1025,6 +1025,13 @@
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         let [x, y] = O.apply(g.Hib, ix, iy);
         if (Math.hypot(x, y) > 235) return null;   // well off the board (a shadow or an arm on the wall, not a dart)
+        // Field check (every dart): on a light field or a red/green ring a dart always shows. If the dart visibly goes on
+        // along its line past the tip we have, over fields where it would show, and then clearly ends there, the tip is
+        // there: the trace stopped too early (e.g. at a gap over black) and the rest was guessed.
+        if (!(this.trace || {}).noField) { try { const ve = this.visibleEnd(F, fin, tip, thr); if (ve) {
+          if ((this.trace || {}).dbgField) console.log('FIELD moved', ve.moved.toFixed(1), 'mm from', fin.how);
+          fin.fieldFrom = { x: fin.x, y: fin.y, how: fin.how }; fin.x = ve.x; fin.y = ve.y; fin.how = 'seen'; fin.field = ve.moved;
+          [x, y] = O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y); } } catch (e) { /* keep */ } }
         // Near a wire: look at the real wire in the picture and see which side of it the tip is on (only for a tip we really saw)
         this._wc = { F, seen: tip.raw || tip };
         if (fin.how === 'traced' || fin.how === 'seen') { try { const wc = this.wireCheck(fin.x, fin.y, x, y); if (wc) { x = wc.x; y = wc.y; fin.wires = wc.wires; fin.flipped = wc.flipped; } } catch (e) { /* keep the calibration's answer */ } }
@@ -1183,6 +1190,54 @@
     for (const q of rings) if (Math.abs(r - q) < 5) { const rr = q + Math.sign(q - r) * 0.6; cands.push({ d: Math.abs(r - q), x: rr * Math.cos(a), y: rr * Math.sin(a) }); }
     cands.sort((p, q) => p.d - q.d);
     for (const c of cands) { const p = O.apply(g.Hbi, c.x, c.y); if (refAt(p[0] - g.roi.x, p[1] - g.roi.y) < darkLim) return { x: c.x, y: c.y }; }
+    return null;
+  };
+  // Where does the dart visibly end along its line? Only counts on fields where a dart can't hide (light fields, the
+  // red/green rings), never on pixels of darts already in the board. Returns a new tip only if that end lies clearly
+  // beyond the tip found so far.
+  Vision.prototype.visibleEnd = function (F, fin, tip, thr) {
+    const g = this.geo, R = this.ref, w = g.roi.w, h = g.roi.h, n = w * h, M = g.mask, TR = this.trace || {};
+    if (!R || R.length < 3 * n) return null;
+    const far = fin.axisFar || tip.far; if (!far) return null;
+    let ux = fin.x - far.x, uy = fin.y - far.y; const L = Math.hypot(ux, uy); if (L < 20) return null; ux /= L; uy /= L;
+    // light level of this board (as the dark rule)
+    if (this._litRef !== R) { const vals = []; for (let i = 0; i < n; i += 13) if (M[i]) vals.push(R[i]); vals.sort((a, b) => a - b);
+      this._lit = vals.length ? vals[Math.floor(vals.length * 0.9)] * 0.45 * 1.4 : 255; this._litRef = R; }
+    const lit = this._lit, prev = this.prevTurn, CH = TR.fieldChroma || 28;
+    // px per mm around the tip
+    const t0 = O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y), t1 = O.apply(g.Hbi, t0[0] + 1, t0[1]);
+    const pxmm = Math.max(0.5, Math.hypot(t1[0] - g.roi.x - fin.x, t1[1] - g.roi.y - fin.y));
+    const back = Math.min(L * 0.5, 30 * pxmm), ahead = (TR.fieldAhead || 60) * pxmm;
+    const vis = (u, v) => {
+      if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) return false; const i = v * w + u; if (!M[i]) return false;
+      if (prev) for (let j = -2; j <= 2; j++) for (let k = -2; k <= 2; k++) { const q = (v + j) * w + u + k; if (q >= 0 && q < n && prev[q]) return false; }
+      return R[i] >= lit || Math.abs(R[n + i] - 128) + Math.abs(R[2 * n + i] - 128) >= CH;
+    };
+    const chg = (u, v) => {   // strongest edge-tolerant change over the three planes, across a 3 px band
+      let best = 0;
+      for (let q = -1; q <= 1; q++) { const x = Math.round(u - uy * q), y = Math.round(v + ux * q); if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+        for (let pl = 0; pl < 3; pl++) { const o = pl * n; let mn = 255, mx = 0;
+          for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const r = R[o + (y + b) * w + x + a]; if (r < mn) mn = r; if (r > mx) mx = r; }
+          const f = F[o + y * w + x], d = (f > mx ? f - mx : f < mn ? mn - f : 0) * (pl ? 1.5 : 1); if (d > best) best = d; } }
+      return best;
+    };
+    const strong = Math.max(12, thr), quiet = Math.max(5, thr * 0.4), Q = TR.fieldQ || 6;
+    const S = [];
+    for (let t = -back; t <= ahead; t += 1) { const u = Math.round(fin.x + ux * t), v = Math.round(fin.y + uy * t); S.push({ t, u, v, c: chg(u, v), vis: vis(u, v) }); }
+    if (TR.dbgLine) console.log('LINE pxmm', pxmm.toFixed(2), S.filter((_, i) => i % 3 === 0).map(q => (q.t / pxmm).toFixed(0) + (q.vis ? 'L' : 'd') + Math.round(q.c)).join(' '));
+    // the first place along the line (from inside the dart outwards) where it was seen and then stays gone over
+    // Q samples of field where it would show
+    for (let k = 3; k < S.length - Q; k++) {
+      if (S[k].c < quiet || !S[k].vis) continue;
+      let seen = 0; for (let j = k; j > k - 4 && j >= 0; j--) if (S[j].c >= strong) seen++;
+      if (seen < 2) continue;
+      let ok = true; for (let j = k + 1; j <= k + Q; j++) if (!S[j].vis || S[j].c >= quiet) { ok = false; break; }
+      if (!ok) continue;
+      const moved = S[k].t / pxmm;   // mm along the line, + = beyond the tip we had
+      if (TR.dbgField) console.log('FIELD end', moved.toFixed(1), 'mm');
+      if (moved > (TR.fieldMin || 3)) return { x: fin.x + ux * S[k].t, y: fin.y + uy * S[k].t, moved };
+      return null;   // the dart visibly ends at (or before) the tip we have: nothing to add
+    }
     return null;
   };
   Vision.prototype.bullR = function () { const c = this.cal, b = c && c.bullR; return b && b.length === 2 && b[0] > 3 && b[1] > b[0] ? b : null; };
@@ -1417,7 +1472,7 @@
         const m = model(L);
         if (m) { out.seenHeight = m.h; out.tilt = m.b;
           // only when the lowest seen point is clearly well above the board (barrel and point not seen)
-          if (m.h > 30 && !out.barrel && out.how !== 'hidden') { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
+          if (!TR.noModel && m.h > (TR.modelH || 45) && !out.barrel && out.how !== 'hidden') { out.x = m.pi[0] - g.roi.x; out.y = m.pi[1] - g.roi.y; out.how = 'model'; } }
       }
     }
     // A dart that disappears behind one already in the board: its tip is hidden. Use a dart we saw whole as a measuring
