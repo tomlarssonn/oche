@@ -174,9 +174,18 @@
      lands further from that camera). Two cameras from different sides therefore complement each other: each report
      gets a 2D uncertainty stretched along its line of sight, and the darts are combined by weighted least squares.
      If only one camera reports a dart (the other's view is blocked), that report is used alone after a short wait. */
-  const SIG_ACROSS = 3, SIG_ALONG = { seen: 8, traced: 7, model: 16 };
+  // how sure each camera is along its line of sight, by how the tip was found (mm); a guessed tip is much less sure
+  const SIG_ACROSS = 3, SIG_ALONG = { seen: 8, traced: 7, normal: 9, point: 10, fused: 8, behind: 20, model: 22, hidden: 25 };
+  const RANK = { seen: 0, traced: 0, fused: 0, normal: 1, point: 1, behind: 2, model: 3, hidden: 3 };
   function fuseDarts(list) {
     if (list.length === 1) return list[0];
+    // far apart: one camera is wrong (usually a guessed tip), so averaging would put the dart where neither saw it.
+    // Take the more certain one instead.
+    if (list.length === 2 && Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y) > 25) {
+      const r = d => (RANK[d.how] ?? 2) * 100 + (SIG_ALONG[d.how] || 9);
+      const best = r(list[1]) < r(list[0]) ? list[1] : list[0];
+      return Object.assign({}, best, { from: list.map(d => [d.x, d.y]), picked: true });
+    }
     let a = 0, b = 0, c = 0, rx = 0, ry = 0;
     for (const d of list) {
       let ux = 0, uy = 0;
@@ -193,7 +202,7 @@
   }
 
   class Fusion extends Emitter {
-    async getRecords() { const all = []; for (let i = 0; i < this.src.length; i++) { const v = this.src[i]; const r = v.getRecords ? await v.getRecords() : (v.records || []); if (r) r.forEach(x => all.push(Object.assign({ cam: i + 1 }, x))); } return all; }
+    async getRecords() { const all = []; for (let i = 0; i < this.src.length; i++) { const v = this.src[i]; const r = v.getRecords ? await v.getRecords() : (v.records || []); if (r) r.forEach(x => all.push(Object.assign({}, x, { camera: i + 1 }))); } return all; }   // x.cam is the camera's own field: keep it, add the camera number
     constructor(sources) {
       super(); this.src = sources; this.ai = 0; this.pending = []; this.seq = sources.map(() => 0); this.clearedBy = new Set(); this.mode = 'idle';
       sources.forEach((v, i) => {
@@ -228,7 +237,7 @@
     async start() { const r = await Promise.all(this.src.map(v => Promise.resolve(v.start()).catch(() => false))); return r.some(Boolean); }
     stop() { this.src.forEach(v => v.stop()); }
     setMode(m) {
-      if (m !== 'removal') { this.flush(); this.seq = this.src.map(() => 0); }
+      if (m !== 'removal') { this.flush(); this.seq = this.src.map(() => 0); this.sent = []; }
       this.clearedBy.clear(); clearTimeout(this.clearT); this.mode = m; this.src.forEach(v => v.setMode(m));
     }
     rebase() { this.src.forEach(v => v.rebase()); }
@@ -237,23 +246,49 @@
     set lenSamples(x) { const l = this.local; if (l) l.lenSamples = x; } get lenSamples() { const l = this.local; return l ? l.lenSamples : []; }
     set pointSamples(x) { const l = this.local; if (l) l.pointSamples = x; } get pointSamples() { const l = this.local; return l ? l.pointSamples : []; }
     watching() { return this.src.filter(v => v.running && v.calOk()).length; }
+    // Two cameras see the same dart: pair the two reports into one dart. Pair by place first (same dart, < 35 mm), then
+    // by order in the turn (k-th dart of each camera, < 150 mm, so a badly guessed tip still pairs). A report with no
+    // partner waits up to 2.5 s for the other camera; if the partner arrives after the dart was already sent, it is
+    // never a new dart: it is merged in and sent as a correction of the dart already scored.
     onDarts(i, ds) {
       if (this.watching() <= 1) { this.emit('darts', ds); return; }
+      const near = (p, d, lim) => Math.hypot(p.d.x - d.x, p.d.y - d.y) < lim;
       for (const d of ds) {
         const k = ++this.seq[i];
-        // the same dart seen by another camera: same place in the turn and close by on the board
-        const m = this.pending.find(p => p.i !== i && p.k === k && Math.hypot(p.d.x - d.x, p.d.y - d.y) < 80)
-          || this.pending.find(p => p.i !== i && Math.hypot(p.d.x - d.x, p.d.y - d.y) < 35);
-        if (m) { clearTimeout(m.t); this.pending.splice(this.pending.indexOf(m), 1); this.emit('darts', [fuseDarts([m.d, d])]); }
-        else { const p = { i, k, d }; p.t = setTimeout(() => { const j = this.pending.indexOf(p); if (j >= 0) { this.pending.splice(j, 1); this.emit('darts', [d]); } }, 1500); this.pending.push(p); }
+        const sent = this.sent || (this.sent = []);
+        const late = sent.find(p => p.i !== i && !p.paired && near(p, d, 35)) || sent.find(p => p.i !== i && !p.paired && p.k === k && near(p, d, 150));
+        if (late) {
+          late.paired = true;
+          const f = Object.assign(fuseDarts([late.d, d]), { vid: late.vid });
+          if (f.seg !== late.d.seg || f.mult !== late.d.mult || Math.hypot(f.x - late.d.x, f.y - late.d.y) > 2) this.emit('corrected', { vid: late.vid, dart: f });
+          continue;
+        }
+        const m = this.pending.find(p => p.i !== i && near(p, d, 35)) || this.pending.find(p => p.i !== i && p.k === k && near(p, d, 150));
+        if (m) {
+          // darts reported before this one that the other camera missed go first, so the game gets them in order
+          this.pending.slice(0, this.pending.indexOf(m)).forEach(p => this.sendAlone(p));
+          clearTimeout(m.t); this.pending.splice(this.pending.indexOf(m), 1);
+          const vid = 'f' + (this.vidN = (this.vidN || 0) + 1);
+          sent.push({ i: m.i, k: m.k, d: m.d, vid, paired: true });
+          this.emit('darts', [Object.assign(fuseDarts([m.d, d]), { vid })]);
+        } else {
+          const p = { i, k, d }; p.t = setTimeout(() => this.sendAlone(p), 2500); this.pending.push(p);
+        }
       }
     }
-    flush() { const p = this.pending; this.pending = []; p.forEach(x => { clearTimeout(x.t); this.emit('darts', [x.d]); }); }
+    sendAlone(p) {
+      const j = this.pending.indexOf(p); if (j < 0) return;
+      this.pending.splice(j, 1); clearTimeout(p.t);
+      const vid = 'f' + (this.vidN = (this.vidN || 0) + 1);
+      (this.sent || (this.sent = [])).push({ i: p.i, k: p.k, d: p.d, vid, paired: false });
+      this.emit('darts', [Object.assign({}, p.d, { vid })]);
+    }
+    flush() { this.pending.slice().forEach(p => this.sendAlone(p)); }
     onCleared(i) {
       const n = this.watching();
       if (n <= 1) { this.emit('cleared'); return; }
       this.clearedBy.add(i);
-      const fire = () => { clearTimeout(this.clearT); this.clearedBy.clear(); this.flush(); this.seq = this.src.map(() => 0); this.mode = 'watch'; this.src.forEach(v => v.setMode('watch')); this.emit('cleared'); };
+      const fire = () => { clearTimeout(this.clearT); this.clearedBy.clear(); this.flush(); this.seq = this.src.map(() => 0); this.sent = []; this.mode = 'watch'; this.src.forEach(v => v.setMode('watch')); this.emit('cleared'); };
       if (this.clearedBy.size >= n) fire(); else { clearTimeout(this.clearT); this.clearT = setTimeout(fire, 2500); }
     }
   }

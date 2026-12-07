@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.14';
+  const VERSION = '0.10.16';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1179,46 +1179,73 @@
 
   /* ======================= STATS ======================= */
   let statPlayer = null;
+  const PERIODS = [{ v: 'all', t: 'All time' }, { v: '7', t: 'Last 7 days' }, { v: '30', t: 'Last 30 days' }, { v: '90', t: 'Last 3 months' },
+    { v: '365', t: 'Last 12 months' }, { v: 'year', t: 'This year' }];
+  let statPeriod = 'all';
+  function periodStart(v) {
+    if (v === 'all') return 0;
+    if (v === 'year') { const d = new Date(Date.now()); return new Date(d.getFullYear(), 0, 1).getTime(); }
+    return Date.now() - (+v) * 864e5;
+  }
   function renderStats() {
     const box = $('#statsBody');
     const ids = []; history.forEach(r => r.players.forEach(p => { if (!ids.includes(p.id)) ids.push(p.id); }));
     if (!ids.length) { box.innerHTML = '<p class="empty">No stats yet. Finish a game and each player’s averages, checkouts and 180s appear here.</p>'; return; }
     if (!ids.includes(statPlayer)) statPlayer = ids[0];
     const nameOf = id => { const p = roster.find(x => x.id === id); if (p) return p.name; for (const r of history) { const q = r.players.find(x => x.id === id); if (q) return q.name; } return '?'; };
-    const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, n180: 0, n140: 0, n100: 0, best: 0, series: [] },
-      a: { games: 0, wins: 0, best: 0, hits: 0, darts: 0 }, k: { games: 0, wins: 0, taken: 0 }, p: { games: 0, wins: 0, rounds: 0, mm: 0, hits: 0, bestRound: null, bestAvg: null } };
+    const from = periodStart(statPeriod);
+    const mx = (a, v) => v == null ? a : a == null ? v : Math.max(a, v), mn = (a, v) => v == null ? a : a == null ? v : Math.min(a, v);
+    const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, n180: 0, n140: 0, n100: 0, best: null, bestAvg: null, bestF9: null, series: [] },
+      a: { games: 0, wins: 0, hits: 0, darts: 0, finD: 0, finN: 0, fast: null, bestRate: null },
+      k: { games: 0, wins: 0, taken: 0, mostTaken: null },
+      p: { games: 0, wins: 0, rounds: 0, mm: 0, hits: 0, bestAvg: null, bestRate: null, mostHits: null } };
     history.slice().reverse().forEach(r => {
+      if ((r.finished || r.created || 0) < from) return;
       const k = r.players.findIndex(p => p.id === statPlayer); if (k < 0) return;
       const g = fromRec(r), S = O.replay(g), st = S.stats[k], won = S.winner === k;
       if (g.type === 'x01') { const x = A.x; x.games++; x.wins += won; x.darts += st.darts; x.points += st.points; x.f9p += st.f9Points; x.f9d += st.f9Darts;
         x.coH += st.coHits; x.coA += st.coAttempts; x.hi = Math.max(x.hi, st.highCo); x.n180 += st.n180; x.n140 += st.n140; x.n100 += st.n100;
-        if (st.bestLeg) x.best = x.best ? Math.min(x.best, st.bestLeg) : st.bestLeg;
-        if (st.darts) x.series.push({ v: st.points / st.darts * 3, t: r.finished }); }
-      if (g.type === 'atc') { const a = A.a; a.games++; a.wins += won; a.hits += st.hits; a.darts += st.darts; if (won) a.best = a.best ? Math.min(a.best, st.darts) : st.darts; }
-      if (g.type === 'killer') { const q = A.k; q.games++; q.wins += won; q.taken += st.lifeTaken; }
+        if (st.bestLeg) x.best = mn(x.best, st.bestLeg);
+        if (st.darts) { const v = st.points / st.darts * 3; x.bestAvg = mx(x.bestAvg, v); x.series.push({ v, t: r.finished }); }
+        if (st.f9Darts) x.bestF9 = mx(x.bestF9, st.f9Points / st.f9Darts * 3); }
+      if (g.type === 'atc') { const a = A.a; a.games++; a.wins += won; a.hits += st.hits; a.darts += st.darts;
+        if (won) { a.finD += st.darts; a.finN++; a.fast = mn(a.fast, st.darts); }
+        if (st.darts) a.bestRate = mx(a.bestRate, st.hits / st.darts); }
+      if (g.type === 'killer') { const q = A.k; q.games++; q.wins += won; q.taken += st.lifeTaken; q.mostTaken = mx(q.mostTaken, st.lifeTaken); }
       if (g.type === 'prec') { const q = A.p, n = st.visits.length; q.games++; q.wins += won; q.rounds += n; q.mm += S.total[k]; q.hits += S.hits[k];
-        if (S.best[k] != null) q.bestRound = q.bestRound == null ? S.best[k] : Math.min(q.bestRound, S.best[k]);
-        if (n) q.bestAvg = q.bestAvg == null ? S.total[k] / n : Math.min(q.bestAvg, S.total[k] / n); }
+        q.mostHits = mx(q.mostHits, S.hits[k]);
+        if (n) { q.bestAvg = mn(q.bestAvg, S.total[k] / n); q.bestRate = mx(q.bestRate, S.hits[k] / n); } }
     });
     const tileH = (lbl, val, unit) => `<div class="mini"><small>${lbl}</small><strong>${val}</strong>${unit ? `<span>${unit}</span>` : ''}</div>`;
-    const x = A.x;
-    let html = `<div id="spSel" style="margin-bottom:24px"></div>`;
-    if (x.games) {
-      html += `<div class="sub">X01 <small>${x.games} game${x.games === 1 ? '' : 's'} · ${x.wins} won</small></div>
-      <div class="kv">${tileH('3-dart average', nf1.format(x.darts ? x.points / x.darts * 3 : 0))}${tileH('First 9 average', nf1.format(x.f9d ? x.f9p / x.f9d * 3 : 0))}${tileH('Checkout', x.coA ? nf0.format(x.coH / x.coA * 100) : '—', x.coA ? '%' : '')}
-        ${tileH('Highest checkout', x.hi || '—')}${tileH('Best leg', x.best || '—', x.best ? 'darts' : '')}${tileH('180s', x.n180)}${tileH('140+', x.n140)}${tileH('100+', x.n100)}${tileH('Darts thrown', nf0.format(x.darts))}</div>
-      <div class="card" style="margin-top:16px"><div class="body"><div class="sub" style="padding:0">3-dart average per game</div><div class="chartbox" id="avgChart"></div></div></div>`;
-    }
-    if (A.a.games) html += `<div class="sub" style="margin-top:32px">Around the Clock <small>${A.a.games} game${A.a.games === 1 ? '' : 's'} · ${A.a.wins} won</small></div>
-      <div class="kv">${tileH('Fastest finish', A.a.best || '—', A.a.best ? 'darts' : '')}${tileH('Hit rate', A.a.darts ? nf0.format(A.a.hits / A.a.darts * 100) : '—', A.a.darts ? '%' : '')}${tileH('Darts thrown', nf0.format(A.a.darts))}</div>`;
-    if (A.k.games) html += `<div class="sub" style="margin-top:32px">Killer <small>${A.k.games} game${A.k.games === 1 ? '' : 's'}</small></div>
-      <div class="kv">${tileH('Wins', A.k.wins)}${tileH('Lives taken', A.k.taken)}${tileH('Win rate', nf0.format(A.k.wins / A.k.games * 100), '%')}</div>`;
+    const f1 = v => v == null ? '—' : nf1.format(v), f0 = v => v == null ? '—' : nf0.format(v), pc = v => v == null ? '—' : nf0.format(v * 100);
+    const u = (v, unit) => v == null ? '' : unit;
+    // one section per game: a line of averages, the line of bests under it (same column = same kind of number)
+    const section = (name, meta, rows, extra) => `<section class="stsec"><div class="sub">${name}<small>${meta}</small></div>
+      ${rows.map(([cap, tiles]) => `<div class="rowcap">${cap}</div><div class="kv">${tiles.join('')}</div>`).join('')}${extra || ''}</section>`;
+    const games = (n, w) => `${n} game${n === 1 ? '' : 's'}` + (w == null ? '' : ` · ${w} won`);   // the meta line beside the heading
+    const x = A.x; let html = `<div class="stfilter"><div><label>Player</label><div id="spSel"></div></div><div><label>Period</label><div id="spPer"></div></div></div>`;
+    let any = false;
+    if (x.games) { any = true; html += section('X01', games(x.games, x.wins) + ` · ${nf0.format(x.darts)} darts`, [
+      ['Average', [tileH('3-dart average', f1(x.darts ? x.points / x.darts * 3 : null)), tileH('First 9 average', f1(x.f9d ? x.f9p / x.f9d * 3 : null)), tileH('Checkout', x.coA ? nf0.format(x.coH / x.coA * 100) : '—', x.coA ? '%' : '')]],
+      ['Best', [tileH('Game average', f1(x.bestAvg)), tileH('Best leg', x.best || '—', x.best ? 'darts' : ''), tileH('Highest checkout', x.hi || '—')]],
+      ['Totals', [tileH('180s', x.n180), tileH('140+', x.n140), tileH('100+', x.n100)]]],
+      `<div class="card" style="margin-top:16px"><div class="body"><div class="sub" style="padding:0">3-dart average per game</div><div class="chartbox" id="avgChart"></div></div></div>`); }
+    const a = A.a;
+    if (a.games) { any = true; html += section('Around the Clock', games(a.games, a.wins), [
+      ['Average', [tileH('Darts to finish', f1(a.finN ? a.finD / a.finN : null), u(a.finN || null, 'darts')), tileH('Hit rate', a.darts ? nf0.format(a.hits / a.darts * 100) : '—', a.darts ? '%' : ''), tileH('Win rate', pc(a.wins / a.games), '%')]],
+      ['Best', [tileH('Fastest finish', f0(a.fast), u(a.fast, 'darts')), tileH('Hit rate', pc(a.bestRate), u(a.bestRate, '%'))]]]); }
+    const q = A.k;
+    if (q.games) { any = true; html += section('Killer', games(q.games, q.wins), [
+      ['Average', [tileH('Lives taken', f1(q.taken / q.games), 'per game'), tileH('Win rate', pc(q.wins / q.games), '%')]],
+      ['Best', [tileH('Lives taken', f0(q.mostTaken), 'in a game')]]]); }
     const P = A.p;
-    if (P.games) html += `<div class="sub" style="margin-top:32px">Precision <small>${P.games} game${P.games === 1 ? '' : 's'} · ${P.wins} won</small></div>
-      <div class="kv">${tileH('Average per round', P.rounds ? nf1.format(P.mm / P.rounds) : '—', P.rounds ? 'mm' : '')}${tileH('Best game average', P.bestAvg == null ? '—' : nf1.format(P.bestAvg), P.bestAvg == null ? '' : 'mm')}${tileH('Hit rate', P.rounds ? nf0.format(P.hits / P.rounds * 100) : '—', P.rounds ? '% of rounds' : '')}${tileH('Hits', P.hits)}${tileH('Rounds played', P.rounds)}</div>`;
+    if (P.games) { any = true; html += section('Precision', games(P.games, P.wins), [
+      ['Average', [tileH('Per round', f1(P.rounds ? P.mm / P.rounds : null), u(P.rounds || null, 'mm')), tileH('Hit rate', pc(P.rounds ? P.hits / P.rounds : null), u(P.rounds || null, '%')), tileH('Hits per game', f1(P.hits / P.games))]],
+      ['Best', [tileH('Game average', f1(P.bestAvg), u(P.bestAvg, 'mm')), tileH('Hit rate', pc(P.bestRate), u(P.bestRate, '%')), tileH('Hits in a game', f0(P.mostHits))]]]); }
+    if (!any) html += `<p class="empty">No finished games for ${esc(nameOf(statPlayer))} in this period. Pick a longer period.</p>`;
     box.innerHTML = html;
-    const host = $('#spSel'); const lab = document.createElement('label'); lab.textContent = 'Player'; host.appendChild(lab);
-    host.appendChild(dropdown(ids.map(id => ({ v: id, t: nameOf(id) })), statPlayer, v => { statPlayer = v; renderStats(); }));
+    $('#spSel').appendChild(dropdown(ids.map(id => ({ v: id, t: nameOf(id) })), statPlayer, v => { statPlayer = v; renderStats(); }));
+    $('#spPer').appendChild(dropdown(PERIODS, statPeriod, v => { statPeriod = v; renderStats(); }));
     if (x.series.length) drawAvgChart($('#avgChart'), x.series);
   }
   function drawAvgChart(host, series) {
