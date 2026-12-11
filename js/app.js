@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.23';
+  const VERSION = '0.10.24';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -555,7 +555,7 @@
     $('#mVoice').setAttribute('aria-label', vl); $('#mVoice').title = vl;
     $('#mVoice use').setAttribute('href', settings.voice ? '#i-volume-high' : '#i-volume-off');
     fitPlay();
-    $('#mCam').hidden = !play.useCam;
+    $('#mCam').hidden = !play.useCam; $('#mSave').hidden = !play.useCam;
     window.scrollTo(0, 0);
   }
   function leavePlay() {
@@ -1117,10 +1117,13 @@
   $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
 
   /* detection data for checking a wrong score */
-  $('#saveRecs').onclick = async () => {
-    const b = $('#saveRecs'); b.disabled = true; const old = b.textContent; b.textContent = 'Collecting…';
+  // the same from the game's top bar (with the camera on), so a wrong dart can be saved without leaving the game
+  $('#mSave').onclick = () => saveChecks($('#mSave'));
+  $('#saveRecs').onclick = () => saveChecks($('#saveRecs'));
+  async function saveChecks(b) {
+    b.disabled = true; const icon = b.classList.contains('icon'), old = b.textContent; if (!icon) b.textContent = 'Collecting…';
     let recs = null; try { recs = vision.getRecords ? await vision.getRecords() : (vision.records || []); } catch (e) { recs = null; }
-    b.disabled = false; b.textContent = old;
+    b.disabled = false; if (!icon) b.textContent = old;
     if (!recs) { toast('No answer from the camera device — try again'); return; }
     if (!recs.length) { toast('No darts detected yet'); return; }
     const data = { app: 'oche', kind: 'detections', version: VERSION, saved: new Date().toISOString(), records: recs };
@@ -1130,7 +1133,7 @@
     a.download = `oche-check-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.json`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast(`Saved ${recs.length} dart${recs.length > 1 ? 's' : ''} for checking`);
-  };
+  }
   /* backup */
   $('#exportBtn').onclick = () => {
     const data = { app: 'oche', version: VERSION, exported: new Date().toISOString(), settings, roster, history };
