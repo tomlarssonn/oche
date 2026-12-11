@@ -865,7 +865,11 @@
     // Pieces lined up along the direction a dart sticks out of the board, within a dart's length, are one dart.
     joinAlongDart(list) {
       const g = this.geo, w = g.roi.w;
-      const info = list.map(px => { let x = 0, y = 0; for (const p of px) { x += p % w; y += (p - p % w) / w; } return { px, x: x / px.length + g.roi.x, y: y / px.length + g.roi.y }; });
+      // per piece: centre, and its own axis if it is long and thin (a barrel or shaft)
+      const axis = (px, cx, cy) => { let sxx = 0, syy = 0, sxy = 0; for (const p of px) { const u = p % w + g.roi.x - cx, v = (p - p % w) / w + g.roi.y - cy; sxx += u * u; syy += v * v; sxy += u * v; }
+        const n = px.length; sxx /= n; syy /= n; sxy /= n; const tr = sxx + syy, det = sxx * syy - sxy * sxy, l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - det)), l2 = tr - l1;
+        const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy); return { ux: Math.cos(ang), uy: Math.sin(ang), elong: Math.sqrt(l1 / Math.max(l2, 0.25)), len: Math.sqrt(l1) * 3.5 }; };
+      const info = list.map(px => { let x = 0, y = 0; for (const p of px) { x += p % w; y += (p - p % w) / w; } const o = { px, x: x / px.length + g.roi.x, y: y / px.length + g.roi.y }; o.ax = axis(px, o.x, o.y); return o; });
       let merged = true;
       while (merged && info.length > 1) {
         merged = false;
@@ -874,9 +878,14 @@
           const [bx, by] = O.apply(g.Hib, (a.x + b.x) / 2, (a.y + b.y) / 2);
           const nd = normalDir(g.Hbi, bx, by, g.f, this.W / 2, this.H / 2); if (!nd) continue;
           const along = Math.abs(dx * nd.x + dy * nd.y) / d, dartLen = nd.len * 130 / 40;   // nd.len = pixels per 40 mm out of the board
-          if (along > 0.8 && d < dartLen) {
+          // or: one piece is long and thin and the other's centre lies on its line (a dart thrown at an angle, its
+          // middle hidden behind a dart already in: flight and barrel come out as two pieces)
+          const onLine = (p, q) => p.ax.elong > 3 && p.px.length >= q.px.length * 0.15 &&
+            Math.abs((q.x - p.x) * p.ax.uy - (q.y - p.y) * p.ax.ux) < Math.max(6, (this.trace || {}).joinTol * d || 0.12 * d);
+          const tr = this.trace || {};
+          if ((along > 0.8 && d < dartLen) || (!tr.noAxisJoin && d < dartLen * 1.2 && (onLine(a, b) || onLine(b, a)))) {
             const px = a.px.concat(b.px), n = px.length;
-            info.splice(j, 1); info[i] = { px, x: (a.x * a.px.length + b.x * b.px.length) / n, y: (a.y * a.px.length + b.y * b.px.length) / n }; merged = true;
+            info.splice(j, 1); const o = { px, x: (a.x * a.px.length + b.x * b.px.length) / n, y: (a.y * a.px.length + b.y * b.px.length) / n }; o.ax = axis(px, o.x, o.y); info[i] = o; merged = true;
           }
         }
       }
@@ -1659,6 +1668,22 @@
       let run = 0; for (let k = 1; k <= Math.min(reach, 12); k++) { if (still(ex - ax * k, ey - ay * k)) run++; else break; }
       if (TR.dbgPF) console.log('LIGHTSTOP', run, reach.toFixed(1));
       if (run >= Math.min(3, reach)) return Object.assign(res, { x: ex, y: ey, how: 'traced', lightStop: true });
+      // the same along the whole added point: if it would run out of a dark field into light board where nothing
+      // changed, the point ends in the dark, just before the light (a dark point on the light field would show)
+      if (!TR.noCutLight) {
+        const full = e.len - seen - ext; let lastDark = -1;
+        for (let k = 1; k <= Math.ceil(full) + 1; k++) {
+          const u = ex - ax * k, v = ey - ay * k, xx = Math.round(u), yy = Math.round(v);
+          if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) break;
+          if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
+          if (lastDark > 0 && still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) {
+            const stop = Math.max(lastDark, k - 1.5);
+            if (TR.dbgPF) console.log('CUTLIGHT at', stop, 'of', full.toFixed(1));
+            if (stop < full) return Object.assign(res, { x: ex - ax * stop, y: ey - ay * stop, how: 'point', cutLight: true });
+            break;
+          }
+        }
+      }
     }
     // the point is hidden: project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
     return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
