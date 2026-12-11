@@ -1286,7 +1286,8 @@
       if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1) break;
       if (hidden(u, v)) continue;
       if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
-      if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) return Math.min(want, lastDark > 0 ? Math.max(lastDark, k - 1.5) : Math.max(0, k - 1.5));
+      if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) { const edge = lastDark > 0 ? Math.min(lastDark, k - 1.5) : Math.max(0, k - 1.5);
+        return Math.min(want, Math.max(0, edge - (TR.limMargin == null ? 1.5 : TR.limMargin))); }
     }
     return want;
   };
@@ -1688,7 +1689,10 @@
         if (hidden(u, v)) continue;                       // behind a dart already in: can't tell, no limit from here
         if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
         if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) {
-          const hi = lastDark > 0 ? Math.max(lastDark, k - 1.5) : Math.max(0, k - 1.5);
+          // the point didn't reach this light board: it ended in the dark before it, so keep a margin back from the
+          // edge (right on the wire the side would be a coin toss)
+          const edge = lastDark > 0 ? Math.min(lastDark, k - 1.5) : Math.max(0, k - 1.5);
+          const hi = Math.max(0, edge - (TR.limMargin == null ? 1.5 : TR.limMargin));
           if (TR.dbgPF) console.log('LIMIT', hi, 'of', want.toFixed(1));
           return Math.min(want, hi);
         }
