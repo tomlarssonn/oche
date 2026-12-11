@@ -372,7 +372,8 @@
       S.turn.push(d); st.darts++;
       const r = precDist(d, t); r.dart = S.turn.length - 1; S.dartRes[i] = r;
       if (!bestNow || r.dist < bestNow.dist) bestNow = r;
-      if (S.turn.length === 3 || forcedEnd(game, i)) endTurn(i);
+      // a hit is 0 mm and can't be beaten, so (in games made from 0.10.29 on) the turn ends there
+      if (S.turn.length === 3 || (r.hit && o.hitEnds) || forcedEnd(game, i)) endTurn(i);
     });
     S.target = S.over ? null : T[S.round] || null;
     S.turnBest = bestNow;

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.26';
+  const VERSION = '0.10.29';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -536,7 +536,7 @@
   /* ======================= MATCH ======================= */
   function startMatch(game) {
     game.order = game.players.map((_, i) => i);
-    if (game.type === 'prec') game.opts = Object.assign({}, game.opts, { targets: O.precTargets(game.opts.kinds, game.opts.rounds || 10) });   // new targets every game
+    if (game.type === 'prec') game.opts = Object.assign({}, game.opts, { targets: O.precTargets(game.opts.kinds, game.opts.rounds || 10), hitEnds: true });   // new targets every game
     if (game.type === 'killer' && !game.numbers) {
       const pool = Array.from({ length: 20 }, (_, i) => i + 1).sort(() => Math.random() - .5);
       game.numbers = game.players.map((_, i) => pool[i]);
@@ -592,8 +592,12 @@
     let S = O.replay(g);
     if (S.over) return;
     if (play.sel >= 0) {                     // replacing a chosen dart
-      g.darts[play.sel] = d; play.sel = -1; S = O.replay(g);
+      const idx = play.sel; g.darts[idx] = d; play.sel = -1; S = O.replay(g);
+      // Precision: a dart changed into a hit ends the visit there, so the darts after it in that visit go
+      if (g.type === 'prec' && g.opts.hitEnds && S.dartRes[idx] && S.dartRes[idx].hit && g.darts.length > idx + 1) { g.darts.length = idx + 1; S = O.replay(g); }
       if (play.waiting && S.turn.length) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
+      else if (!play.waiting && !S.over && !S.turn.length && g.darts.length) { play.waiting = true; if (play.useCam) vision.setMode('removal'); else announceNext(S); }
+      if (S.over) finishMatch(S);
       persist(); renderMatch(); return;
     }
     if (play.waiting) {
@@ -736,7 +740,7 @@
         meta = `<span class="lives" aria-label="${Math.max(0, S.lives[k])} lives">${lv}</span>${S.killer[k] ? '<span class="pill success boxed">Killer</span>' : S.startRule === 'count' ? `<span>Count <b>${S.progress[k]}/${S.need}</b></span>` : '<span>Needs D' + S.numbers[k] + '</span>'}`;
       }
       const meter = g.type === 'atc' ? `<div class="meter"><i style="transform:scaleX(${S.pos[k] / S.seq.length})"></i></div>` : '';
-      return `<div class="pc${on ? ' on' : ''}${g.type === 'killer' && S.out[k] ? ' out' : ''}"><div class="nm"><i style="background:${colOf(p, k)}"></i><span title="${esc(p.name)}">${esc(p.name)}</span></div><div class="big">${big}</div><div class="meta">${meta}</div>${meter}</div>`;
+      return `<div class="pc${on ? ' on' : ''}${g.type === 'killer' && S.out[k] ? ' out' : ''}"><div class="nm"><i style="background:${colOf(p, k)}"></i><span title="${esc(p.name)}">${esc(p.name)}</span></div><div class="big">${big}</div><div class="meta${g.type === 'killer' ? ' km' : ''}">${meta}</div>${meter}</div>`;
     }).join('');
 
     const T = shownTurn(S);
@@ -751,18 +755,22 @@
       if (play.sel >= 0) toast('Tap the board where that dart landed'); });
 
     const hint = $('#hint');
+    // the target card: styled like the score boxes (label line, big light targets, small meta line)
+    const card = (label, tg, meta) => { hint.className = 'hint tcard';
+      hint.innerHTML = `<div class="nm"><i></i><span>${label}</span></div>${tg && tg.length ? `<div class="tg">${tg.map(t => `<span>${t}</span>`).join('')}</div>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}`; };
+    hint.className = 'hint';
+    const left = 3 - S.turn.length, dl = n => `${n} dart${n === 1 ? '' : 's'}`;
     if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — tap the board, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
-    else if (g.type === 'x01' && S.hint && !play.waiting) hint.innerHTML = `<span>Checkout</span>${S.hint.map(d => `<span class="pill boxed">${O.label(d)}</span>`).join('')}`;
-    else if (g.type === 'x01' && !S.over && !play.waiting && S.opened[S.cur] && S.rem[S.cur] <= 170 && S.rem[S.cur] > (g.opts.doubleOut ? 1 : 0)) hint.innerHTML = `<span>No checkout with ${3 - S.turn.length} dart${3 - S.turn.length === 1 ? '' : 's'} · score for a finish</span>`;
+    else if (g.type === 'x01' && S.hint && !play.waiting) card('Checkout', S.hint.map(d => O.label(d)), `${S.rem[S.cur]} left · ${dl(S.hint.length)}`);
+    else if (g.type === 'x01' && !S.over && !play.waiting && S.opened[S.cur] && S.rem[S.cur] <= 170 && S.rem[S.cur] > (g.opts.doubleOut ? 1 : 0)) card(`No checkout with ${dl(left)}`, null, `${S.rem[S.cur]} left · score for a finish`);
     else if (g.type === 'killer' && !S.over && !play.waiting) {
       const c = S.cur, nm = esc(g.players[c].name);
-      if (!S.killer[c]) hint.innerHTML = `<span>${nm} needs</span><span class="pill ok boxed">${S.startRule === 'count' ? S.numbers[c] : 'D' + S.numbers[c]}</span>${S.startRule === 'count' ? `<span>${S.progress[c]} of ${S.need}</span>` : ''}`;
+      if (!S.killer[c]) card(`${nm} needs`, [S.startRule === 'count' ? S.numbers[c] : 'D' + S.numbers[c]], S.startRule === 'count' ? `${S.progress[c]} of ${S.need} hits` : 'Hit it to become a killer');
       else { const pre = S.hitRule === 'any' ? '' : 'D', tg = g.players.map((_, k) => k).filter(k => k !== c && !S.out[k]);
-        hint.innerHTML = `<span>${nm} aims at</span>` + tg.map(k => `<span class="pill boxed" title="${esc(g.players[k].name)}">${pre}${S.numbers[k]}</span>`).join(''); }
+        card(`${nm} aims at`, tg.map(k => pre + S.numbers[k]), tg.map(k => `${esc(g.players[k].name)} · ${Math.max(0, S.lives[k])} ${S.lives[k] === 1 ? 'life' : 'lives'}`).join('  ·  ')); }
     }
-    else if (g.type === 'prec' && !S.over) hint.innerHTML = `<span>Round ${S.round + 1} of ${S.rounds}</span><span class="pill ok boxed">${O.label(S.target)}</span>`
-      + (S.turnBest && S.turn.length ? `<span>Closest ${S.turnBest.hit ? '<b>hit</b>' : mm(S.turnBest.dist)}</span>` : play.waiting && S.lastTurn ? `<span>${esc(g.players[S.lastTurn.player].name)}: ${S.lastTurn.hit ? 'hit' : mm(S.lastTurn.dist)}</span>` : '');
-    else if (g.type === 'atc' && !S.over) hint.innerHTML = `<span>${esc(g.players[S.cur].name)} needs</span><span class="pill ok boxed">${S.target === 25 ? 'Bull' : S.target}</span>`;
+    else if (g.type === 'prec' && !S.over) card(`Round ${S.round + 1} of ${S.rounds}`, [O.label(S.target)],
+      S.turnBest && S.turn.length ? `Closest ${S.turnBest.hit ? 'hit' : mm(S.turnBest.dist)}` : play.waiting && S.lastTurn ? `${esc(g.players[S.lastTurn.player].name)}: ${S.lastTurn.hit ? 'hit' : mm(S.lastTurn.dist)}` : 'Closest dart counts');
     else hint.innerHTML = '';
     const sm = $('#selMiss'); if (sm) sm.onclick = () => matchAdd(Object.assign(O.dart(0, 0), { src: 'btn' }));
 
@@ -784,7 +792,7 @@
     if (S.over) { el.className = 'state win'; el.textContent = `${g.players[S.winner].name} wins`; return; }
     if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : `Turn over · tap the board for ${nm}'s first dart`; return; }
     el.className = 'state go';
-    const at = g.type === 'prec' && S.target ? ` at ${O.label(S.target)}` : '';
+    const at = '';
     if (!play.useCam) { el.textContent = `${nm} to throw${at} — tap where each dart lands`; return; }
     const st = vision.status;
     el.textContent = st === 'frozen' ? 'The camera picture stopped updating — close and reopen the app' : st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
@@ -1202,7 +1210,7 @@
     const nameOf = id => { const p = roster.find(x => x.id === id); if (p) return p.name; for (const r of history) { const q = r.players.find(x => x.id === id); if (q) return q.name; } return '?'; };
     const from = periodStart(statPeriod);
     const mx = (a, v) => v == null ? a : a == null ? v : Math.max(a, v), mn = (a, v) => v == null ? a : a == null ? v : Math.min(a, v);
-    const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, n180: 0, n140: 0, n100: 0, best: null, bestAvg: null, bestF9: null, series: [] },
+    const A = { x: { games: 0, wins: 0, darts: 0, points: 0, f9p: 0, f9d: 0, coH: 0, coA: 0, hi: 0, hv: 0, n180: 0, n140: 0, n100: 0, best: null, bestAvg: null, bestF9: null, series: [] },
       a: { games: 0, wins: 0, hits: 0, darts: 0, finD: 0, finN: 0, fast: null, bestRate: null },
       k: { games: 0, wins: 0, taken: 0, mostTaken: null },
       p: { games: 0, wins: 0, rounds: 0, mm: 0, hits: 0, bestAvg: null, bestRate: null, mostHits: null } };
@@ -1211,7 +1219,7 @@
       const k = r.players.findIndex(p => p.id === statPlayer); if (k < 0) return;
       const g = fromRec(r), S = O.replay(g), st = S.stats[k], won = S.winner === k;
       if (g.type === 'x01') { const x = A.x; x.games++; x.wins += won; x.darts += st.darts; x.points += st.points; x.f9p += st.f9Points; x.f9d += st.f9Darts;
-        x.coH += st.coHits; x.coA += st.coAttempts; x.hi = Math.max(x.hi, st.highCo); x.n180 += st.n180; x.n140 += st.n140; x.n100 += st.n100;
+        x.coH += st.coHits; x.coA += st.coAttempts; x.hi = Math.max(x.hi, st.highCo); x.hv = Math.max(x.hv, ...st.visits, 0); x.n180 += st.n180; x.n140 += st.n140; x.n100 += st.n100;
         if (st.bestLeg) x.best = mn(x.best, st.bestLeg);
         if (st.darts) { const v = st.points / st.darts * 3; x.bestAvg = mx(x.bestAvg, v); x.series.push({ v, t: r.finished }); }
         if (st.f9Darts) x.bestF9 = mx(x.bestF9, st.f9Points / st.f9Darts * 3); }
@@ -1228,13 +1236,13 @@
     const u = (v, unit) => v == null ? '' : unit;
     // one section per game: a line of averages, the line of bests under it (same column = same kind of number)
     const section = (name, meta, rows, extra) => `<section class="stsec"><div class="sub">${name}<small>${meta}</small></div>
-      ${rows.map(([cap, tiles]) => `<div class="rowcap">${cap}</div><div class="kv">${tiles.join('')}</div>`).join('')}${extra || ''}</section>`;
+      ${rows.map(([cap, tiles]) => `<div class="rowcap">${cap}</div><div class="kv${tiles.length === 4 ? ' kv4' : ''}">${tiles.join('')}</div>`).join('')}${extra || ''}</section>`;
     const games = (n, w) => `${n} game${n === 1 ? '' : 's'}` + (w == null ? '' : ` · ${w} won`);   // the meta line beside the heading
     const x = A.x; let html = `<div class="stfilter"><div><label>Player</label><div id="spSel"></div></div><div><label>Period</label><div id="spPer"></div></div></div>`;
     let any = false;
     if (x.games) { any = true; html += section('X01', games(x.games, x.wins) + ` · ${nf0.format(x.darts)} darts`, [
       ['Average', [tileH('3-dart average', f1(x.darts ? x.points / x.darts * 3 : null)), tileH('First 9 average', f1(x.f9d ? x.f9p / x.f9d * 3 : null)), tileH('Checkout', x.coA ? nf0.format(x.coH / x.coA * 100) : '—', x.coA ? '%' : '')]],
-      ['Best', [tileH('Game average', f1(x.bestAvg)), tileH('Best leg', x.best || '—', x.best ? 'darts' : ''), tileH('Highest checkout', x.hi || '—')]],
+      ['Best', [tileH('Game average', f1(x.bestAvg)), tileH('Highest score', x.hv || '—'), tileH('Highest checkout', x.hi || '—'), tileH('Best leg', x.best || '—', x.best ? 'darts' : '')]],
       ['Totals', [tileH('180s', x.n180), tileH('140+', x.n140), tileH('100+', x.n100)]]],
       `<div class="card" style="margin-top:16px"><div class="body"><div class="sub" style="padding:0">3-dart average per game</div><div class="chartbox" id="avgChart"></div></div></div>`); }
     const a = A.a;
