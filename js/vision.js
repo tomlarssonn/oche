@@ -1286,7 +1286,8 @@
       if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1) break;
       if (hidden(u, v)) continue;
       if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
-      if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) { const edge = lastDark > 0 ? Math.min(lastDark, k - 1.5) : Math.max(0, k - 1.5);
+      const darkAt = j => { const xx2 = Math.round(ex - ax * j), yy2 = Math.round(ey - ay * j); return xx2 >= 0 && yy2 >= 0 && xx2 < w && yy2 < h && R[yy2 * w + xx2] < light * 0.45; };
+      if (still(u, v) && (still(ex - ax * (k + 1), ey - ay * (k + 1)) || (!TR.noNarrow && (darkAt(k + 1) || darkAt(k + 2))))) { const edge = lastDark > 0 ? Math.min(lastDark, k - 1.5) : Math.max(0, k - 1.5);
         return Math.min(want, Math.max(0, edge - (TR.limMargin == null ? 1.5 : TR.limMargin))); }
     }
     return want;
@@ -1680,15 +1681,29 @@
     const prev = this.prevTurn;
     const hidden = (u, v) => { if (!prev) return false; const xx = Math.round(u), yy = Math.round(v);
       for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = (yy + j) * w + xx + i; if (q >= 0 && q < prev.length && prev[q]) return true; } return false; };
+    const clearAt = (u, v) => { const xx = Math.round(u), yy = Math.round(v); if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) return false;
+      if (R[yy * w + xx] < light * (TR.stopLight || 0.45)) return false;
+      let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+      const f = F[yy * w + xx]; return Math.max(f - mx, mn - f, 0) <= (TR.stopQuiet || 8); };
+    const darkPx = (u, v) => { const xx = Math.round(u), yy = Math.round(v); return xx >= 0 && yy >= 0 && xx < w && yy < g.roi.h && R[yy * w + xx] < light * 0.45; };
     const limit = (ex, ey, want) => {   // how far past (ex, ey) the point may go, at most `want`
       if (!F || TR.noLimit) return want;
+      // the trace's end can sit a pixel or two past where the change really stops (blur). If it sits on light board
+      // that is unchanged AND a wire/dark field follows right after, the dart ended on that light field just before the
+      // wire: step back to the last changed pixel (it didn't cross the strip of light, which would show it)
+      if (!TR.noBackoff && clearAt(ex, ey) && (darkPx(ex - ax, ey - ay) || darkPx(ex - ax * 2, ey - ay * 2))) {
+        let k = 0; while (k > -4 && clearAt(ex - ax * (k - 1), ey - ay * (k - 1))) k--;
+        if (TR.dbgPF) console.log('BACKOFF', k - 1); return Math.max(-4, k - 1); }
       let lastDark = 0;
       for (let k = 1; k <= Math.ceil(want) + 2; k++) {
         const u = ex - ax * k, v = ey - ay * k, xx = Math.round(u), yy = Math.round(v);
         if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) break;
         if (hidden(u, v)) continue;                       // behind a dart already in: can't tell, no limit from here
         if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
-        if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) {
+        // light board where nothing changed: two pixels of it, or one right before the wire/dark (a narrow strip of
+        // light between the end and a wire still shows that the point didn't cross it)
+        const darkAt = j => { const xx2 = Math.round(ex - ax * j), yy2 = Math.round(ey - ay * j); return xx2 >= 0 && yy2 >= 0 && xx2 < w && yy2 < g.roi.h && R[yy2 * w + xx2] < light * 0.45; };
+        if (still(u, v) && (still(ex - ax * (k + 1), ey - ay * (k + 1)) || (!TR.noNarrow && (darkAt(k + 1) || darkAt(k + 2))))) {
           // the point didn't reach this light board: it ended in the dark before it, so keep a margin back from the
           // edge (right on the wire the side would be a coin toss)
           const edge = lastDark > 0 ? Math.min(lastDark, k - 1.5) : Math.max(0, k - 1.5);
