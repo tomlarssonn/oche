@@ -935,6 +935,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
       <div>
         <div class="sub">Detection</div>
         <div class="card"><div class="body" style="padding-block:8px">
+          <div class="opt"><div>Camera picture<small id="camRes">Shown when the camera is on</small></div><div id="camResDD" style="flex-shrink:0"></div></div>
           <div class="opt"><div>Sensitivity<small>Raise it if darts are missed, lower it if shadows or flicker count as darts</small></div><input type="range" class="range" id="sens" min="10" max="50" step="1" aria-label="Sensitivity"></div>
           <div class="opt"><div>Smallest dart<small>Changes smaller than this are ignored</small></div><input type="range" class="range" id="minSize" min="4" max="40" step="1" aria-label="Smallest dart"></div>
           <div class="opt"><div>Dart length <b id="dartLenVal" style="font-weight:500"></b><small id="dartLenHelp">Learned from your throws. Used to place the tip when the point doesn't show, like a dark point on a black segment. Reset it when you change darts.</small></div><button class="btn ghost sm" id="dartLenReset" type="button">Reset</button></div>

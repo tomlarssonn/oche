@@ -726,6 +726,7 @@
       this.listeners = {};
       this.thr = 14; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 4;
       this.cal = null; this.running = false; this.status = 'off'; this.last = null;
+      this.hiRes = true;            // ask the camera for 4K (the sharp second look crops from the full picture)
     }
     emitDiag(extra) {
       if (!this.listeners.diag) return;
@@ -742,12 +743,12 @@
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.setStatus('unsupported'); return false; }
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: this.hiRes ? 3840 : 1920 }, height: { ideal: this.hiRes ? 2160 : 1080 }, frameRate: { ideal: 30 } } });
       } catch (e) { this.setStatus(e && e.name === 'NotAllowedError' ? 'denied' : 'unavailable'); return false; }
       this.video.srcObject = this.stream;
       try { await this.video.play(); } catch (e) { /* plays once attached */ }
       await new Promise(r => { if (this.video.videoWidth) r(); else this.video.onloadedmetadata = () => r(); });
-      this.running = true;
+      this.running = true; this.sharp = null; this.wantSharp = true;
       this.resize();
       this.timer = setInterval(() => this.tick(), 100);
       this.setStatus(this.cal ? 'ready' : 'uncalibrated');
@@ -795,7 +796,7 @@
       this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
     rebase() { this.stable = 0; this.turnPx = null; this.withDarts = null; this.pending = []; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
-    setMode(m) { if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
+    setMode(m) { if (m === 'watch') this.wantSharp = true; if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
 
     grabFull() {
       this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
@@ -962,7 +963,7 @@
           && (this.mode !== 'watch' || diffTol3(F, this.ref, g.mask, thr, W, H) < minPx)) this.recheck(F, minPx, maxPx, W, H);
       if (this.mode === 'removal' && this.pulledCheck(F, thr, minPx, W, H)) {
         this.empty = F.slice(); this.ref = F.slice(); this.withDarts = null;
-        this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared'); return;
+        this.mode = 'watch'; this.turnPx = null; this.wantSharp = true; this.setStatus('watching'); this.emit('cleared'); return;
       }
       const nAll = diffTol3(F, this.mode === 'watch' ? this.ref : this.empty, g.mask, thr, W, H);
       this.diagChange = nAll; this.emitDiag({ minPx });
@@ -1050,7 +1051,7 @@
           fin.fieldFrom = { x: fin.x, y: fin.y, how: fin.how }; fin.x = ve.x; fin.y = ve.y; fin.how = 'seen'; fin.field = ve.moved;
           [x, y] = O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y); } } catch (e) { /* keep */ } }
         // Near a wire: look at the real wire in the picture and see which side of it the tip is on (only for a tip we really saw)
-        this._wc = { F, seen: tip.raw || tip };
+        this._wc = { F, seen: tip.raw || tip, body: [cx - g.roi.x, cy - g.roi.y] };
         if (fin.how === 'traced' || fin.how === 'seen') { try { const wc = this.wireCheck(fin.x, fin.y, x, y); if (wc) { x = wc.x; y = wc.y; fin.wires = wc.wires; fin.flipped = wc.flipped; } } catch (e) { /* keep the calibration's answer */ } }
         // A tip we didn't see can't be on a light segment: a dark steel point would show there. If it was put on a light
         // spot where nothing changed, it is just across the nearest wire, in the dark segment.
@@ -1089,6 +1090,7 @@
     const g = this.geo, list = this.pending || []; this.pending = [];
     const DBG = (this.trace || {}).dbgRC; if (DBG) console.log('recheck', list.length);
     const keep = { ref: this.ref, prevTurn: this.prevTurn, recRef: this.recRef, cur: this.cur };
+    this.recheckOn = true;
     try {
       for (const p of list) {
         if (!p.ref || p.ref.length !== F.length) continue;
@@ -1103,6 +1105,7 @@
         // the same dart, and nothing else stuck to it (a hand, the next dart)
         if (DBG) console.log(' blob', p.px.length, best && best.length, bo);
         if (!best || bo < p.px.length * 0.6 || best.length > p.px.length * 1.8) continue;
+        if (p.sharp && p.d.img && nearWire(p.d.x, p.d.y) < 5) { try { this.sharpCrops(p); } catch (e) { /* only for checking */ } }
         this.ref = p.ref; this.recRef = p.ref; this.prevTurn = p.prevTurn; this.cur = F;
         const d = this.scoreBlob(F, best, p.thr, minPx, maxPx, W, H, true);
         if (!d) continue;
@@ -1114,7 +1117,7 @@
           this.emit('corrected', { vid: p.vid, dart: d, was: p.d });
         }
       }
-    } finally { Object.assign(this, keep); }
+    } finally { Object.assign(this, keep); this.recheckOn = false; }
   };
   // Find new darts: the frame F against the reference (the board just before). Separate from tick so that saved
   // detections can be replayed exactly with the same code.
@@ -1124,7 +1127,7 @@
       const bin = new Uint8Array(W * H);
       const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
       if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
-      if (n < minPx) { blend(this.ref, F); this.setStatus('watching'); return; }
+      if (n < minPx) { blend(this.ref, F); if (this.wantSharp && !this.replaying) { try { this.sharpSnap(); } catch (e) { this.sharp = null; } this.wantSharp = false; } this.setStatus('watching'); return; }
       if (n > maxPx) { this.setStatus('blocked'); return; }
       const found = this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx)).filter(px => px.length >= minPx);
       if (!found.length) { this.setStatus('watching'); return; }
@@ -1137,17 +1140,18 @@
       const fresh = found.filter(px => { let o = 0; for (const p of px) o += this.turnPx[p]; return o < px.length * 0.4; });
       this.prevTurn = this.turnPx.slice(); this.withDarts = F;   // the board with this turn's darts in (for spotting their removal)
       for (const px of found) for (const p of px) this.turnPx[p] = 1;
-      if (!fresh.length) { this.ref = F.slice(); this.setStatus('watching'); return; }
+      if (!fresh.length) { this.ref = F.slice(); this.wantSharp = true; this.setStatus('watching'); return; }
       this.pending = [];   // a new dart before the second look at the last one: that one keeps its first score
       for (const px of fresh.slice(0, 3)) {
         const d = this.scoreBlob(F, px, thr, minPx, maxPx, W, H, false);
         if (!d) continue;
         d.vid = this.vidN = (this.vidN || 0) + 1;
+        if (this._lastRec) { this._lastRec.vid = d.vid; this._lastRec = null; }
         darts.push(d);
         // keep what's needed to look at this dart again in a moment, in a sharper picture (it may still have been wobbling)
-        pend.push({ vid: d.vid, d, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900 });
+        pend.push({ vid: d.vid, d, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900, sharp: this.wantSharp ? null : this.sharp });
       }
-      this.ref = F.slice(); this.pending = pend;
+      this.ref = F.slice(); this.pending = pend; this.wantSharp = true;   // the board with this dart in: the 'before' picture for the next one
       this.last = { darts, at: Date.now() };
       this.setStatus('watching');
       if (darts.length) this.emit('darts', darts);   // only off-board changes (an arm, a shadow): nothing to report
@@ -1158,6 +1162,48 @@
   // close to a wire, find that wire in the picture taken just before the dart landed (nothing covers it there), fit a
   // line through it right beside the tip, and see which side of the real wire the tip is on.
   const RINGS = [6.35, 15.9, 99, 107, 162, 170];
+  // distance (mm) from a board point to the nearest wire (segment wire or ring)
+  function nearWire(x, y) {
+    const r = Math.hypot(x, y); let d = Infinity; for (const R of RINGS) d = Math.min(d, Math.abs(r - R));
+    if (r > 15.9 && r < 170) { const a = Math.atan2(y, x), k = Math.round((a * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180; d = Math.min(d, Math.abs(r * Math.sin(a - tb))); }
+    return d;
+  }
+  // ---- Sharp pictures -----------------------------------------------------------------------------------------
+  // Detection runs on a smaller picture (1280 px). For a closer look at tips near a wire, keep the board as it was
+  // before each dart at the camera's full size (a GPU copy, only once the board is still) and cut small full-size
+  // pieces around the tip a moment after the dart landed. For now they are only kept for checking (saved with the
+  // detections), not used for the score.
+  Vision.prototype.sharpSnap = function () {
+    const vw = this.video.videoWidth, vh = this.video.videoHeight, g = this.geo; if (!vw || !g) return;
+    const S = vw / this.W, r = g.roi, M = 24;
+    const x0 = Math.max(0, Math.floor((r.x - M) * S)), y0 = Math.max(0, Math.floor((r.y - M) * S)), x1 = Math.min(vw, Math.ceil((r.x + r.w + M) * S)), y1 = Math.min(vh, Math.ceil((r.y + r.h + M) * S));
+    this.sharpPool = this.sharpPool || [];
+    const busy = new Set([this.sharp && this.sharp.c].concat((this.pending || []).map(p => p.sharp && p.sharp.c)));
+    let c = this.sharpPool.find(q => !busy.has(q));
+    if (!c) { if (this.sharpPool.length >= 3) return; c = document.createElement('canvas'); this.sharpPool.push(c); }
+    if (c.width !== x1 - x0 || c.height !== y1 - y0) { c.width = x1 - x0; c.height = y1 - y0; }
+    c.getContext('2d', { willReadFrequently: true }).drawImage(this.video, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+    this.sharp = { c, x0, y0, S, vw, vh, shake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, at: Date.now() };
+  };
+  Vision.prototype.sharpCrops = function (p) {
+    const sh = p.sharp, vw = this.video.videoWidth, g = this.geo; if (!sh || vw !== sh.vw || !this.lastFp) return;
+    const S = sh.S, ix = p.d.img.x * this.W - g.roi.x, iy = p.d.img.y * this.H - g.roi.y;   // the tip, stabilised ROI px
+    const [fx, fy] = this.toFrame(ix, iy);                                                      // where it is in this frame
+    const a = O.apply(g.Hbi, p.d.x, p.d.y), b = O.apply(g.Hbi, p.d.x + 1, p.d.y), c2 = O.apply(g.Hbi, p.d.x, p.d.y + 1);
+    const pxmm = (Math.hypot(b[0] - a[0], b[1] - a[1]) + Math.hypot(c2[0] - a[0], c2[1] - a[1])) / 2 * S;   // full-size px per mm
+    const sz = Math.max(96, Math.min(320, Math.round(28 * pxmm)));
+    const cx = Math.round(fx * S - sz / 2), cy = Math.round(fy * S - sz / 2);
+    const tmp = this.sharpTmp || (this.sharpTmp = document.createElement('canvas')); tmp.width = sz; tmp.height = sz;
+    const tc = tmp.getContext('2d', { willReadFrequently: true });
+    tc.drawImage(this.video, cx, cy, sz, sz, 0, 0, sz, sz);
+    const cur = tc.getImageData(0, 0, sz, sz).data;
+    const ref = sh.c.getContext('2d', { willReadFrequently: true }).getImageData(cx - sh.x0, cy - sh.y0, sz, sz).data;
+    const rgb = (D) => { const o = new Uint8Array(sz * sz * 3), n = sz * sz; for (let i = 0; i < n; i++) { o[i] = D[i * 4]; o[n + i] = D[i * 4 + 1]; o[2 * n + i] = D[i * 4 + 2]; } return o; };
+    const rec = (this.records || []).find(q => q.vid === p.vid);
+    const out = { vw, vh: this.video.videoHeight, S, pxmm, x: cx, y: cy, sz, tip: [fx * S - cx, fy * S - cy],
+      refShake: sh.shake, curShake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, refAge: Date.now() - sh.at, ref: b64r(rgb(ref)), cur: b64r(rgb(cur)) };
+    if (rec) rec.sharp = out; else this.lastSharp = out;
+  };
   // Does the dart go on past the wire? Changes in the first few pixels beyond the crossing (x1,y1), along the line
   // from (x0,y0), within a dart's width either side.
   Vision.prototype.beyondWire = function (F, x0, y0, x1, y1) {
@@ -1292,6 +1338,13 @@
     }
     return want;
   };
+  // brightness of the light fields (90th percentile of the board before), as used by the tip limit
+  Vision.prototype.lightLevel = function () {
+    const g = this.geo, R = this.ref, M = g.mask, n = g.roi.w * g.roi.h;
+    if (this._limRef !== R) { const vals = []; for (let i = 0; i < n; i += 7) if (M[i]) vals.push(R[i]); vals.sort((a, b) => a - b);
+      this._limLight = vals.length ? vals[Math.floor(vals.length * 0.9)] : 255; this._limRef = R; }
+    return this._limLight;
+  };
   Vision.prototype.bullR = function () { const c = this.cal, b = c && c.bullR; return b && b.length === 2 && b[0] > 3 && b[1] > b[0] ? b : null; };
   Vision.prototype.wireCheck = function (fx, fy, bx, by) {
     const g = this.geo, TR = this.trace || {}; if (!this.ref || TR.noWire) return null;
@@ -1375,6 +1428,23 @@
     const draw = { real: [[m0[0] - ux * 18, m0[1] - uy * 18], [m0[0] + ux * 18, m0[1] + uy * 18]], cal: [[h0[0] - ux * 18, h0[1] - uy * 18], [h0[0] + ux * 18, h0[1] + uy * 18]], delta };
     // only a tip lying between the calibration's wire and the real wire changes side
     const tipSide = Math.abs(sReal) < 0.35 ? 0 : Math.sign(sReal);
+    if ((this.trace || {}).dbgWS) console.log('WS', c.type, 'sCal', sCal.toFixed(2), 'sReal', sReal.toFixed(2), 'delta', delta.toFixed(2), 'sideCal', sideCal, 'pxmm', Math.hypot(h1[0] - h0[0], h1[1] - h0[1]).toFixed(2));
+    // A seen end right at a wire (within about a millimetre: a pixel or so) with dark board beyond it and light board on
+    // the dart's own side: a dark steel point would show over the light field but vanishes over black, so the end we see
+    // is where the black starts and the tip itself is in the dark segment.
+    if (!(this.trace || {}).noDarkEdge && this._wc && this._wc.body) {
+      const pxmm = Math.hypot(h1[0] - h0[0], h1[1] - h0[1]), b = this._wc.body;
+      const sB = (b[0] - m0[0]) * px0 + (b[1] - m0[1]) * py0;
+      if (pxmm > 0 && Math.abs(sReal) <= ((this.trace || {}).edgeMm || 1) * pxmm && Math.abs(sB) > 2 * pxmm) {
+        const t0 = (fx - m0[0]) * ux + (fy - m0[1]) * uy, cx = m0[0] + ux * t0, cy = m0[1] + uy * t0, far = -Math.sign(sB), o = 2.5 * pxmm;
+        const lum = sd => IY(cx + px0 * sd * o, cy + py0 * sd * o), lf = lum(far), ln = lum(-far), light = this.lightLevel();
+        if ((this.trace || {}).dbgWS) console.log('EDGE far', far, 'lum far', lf && lf.toFixed(0), 'near', ln && ln.toFixed(0), 'light', light);
+        if (lf != null && ln != null && lf < light * 0.45 && ln > light * 0.6) {
+          // only ever keeps a tip on the dark side; moving one into the dark on this alone scored worse (tested)
+          if (far === sideCal) return { flip: false, draw, edge: true };
+        }
+      }
+    }
     if (!tipSide || tipSide === Math.sign(sCal) || tipSide === sideCal) return { flip: false, draw };
     // Crossing the real wire needs the dart to be seen on the other side: changes just past where the dart's line
     // meets the wire. The other side looking like the empty board means the tip stops at the wire (stays this side).
@@ -1402,6 +1472,7 @@
     const rec = { at: Date.now(), label: O.label(d), how: d.how, wire: d.wire, x: d.x, y: d.y, crop: { x: x0, y: y0, w: cw, h: ch }, roi: g.roi, W: this.W, H: this.H,
       cal: this.cal && { pts: this.cal.pts, bullR: this.cal.bullR || null, landscape: this.cal.landscape }, thr, minPx, maxPx, lens: this.lenSamples || [], refDarts: this.refDarts || [],
       ref: b64r(crop(R, 3)), cur: b64r(crop(F, 3)), turn: this.prevTurn ? b64r(crop(this.prevTurn, 1)) : null };
+    if (!this.recheckOn) this._lastRec = rec;
     this.records = (this.records || []).concat([rec]).slice(this.keepAll ? -1000 : -9);
   };
   // Pixel position in the stabilised ROI -> position in the current camera frame (processing size)

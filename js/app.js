@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.29';
+  const VERSION = '0.10.31';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -206,6 +206,19 @@
   if (ROLE === 'board') { sources.push(new LINK.RemoteVision(settings.linkCode, peerOpts)); if (settings.linkCode2) sources.push(new LINK.RemoteVision(settings.linkCode2, peerOpts)); }
   else { sources.push(new V.Vision()); if (ROLE === 'solo' && settings.linkCode2) sources.push(new LINK.RemoteVision(settings.linkCode2, peerOpts)); }
   const vision = ROLE === 'camera' ? sources[0] : new LINK.Fusion(sources);
+  // this phone's own camera (for the picture size setting and readout)
+  const localCam = sources.find(s => s instanceof V.Vision) || null;
+  if (localCam) localCam.hiRes = settings.camRes !== 'hd';
+  function renderCamRes() {
+    const el = $('#camRes'); if (!el) return;
+    const v = localCam && localCam.video, w = v && v.videoWidth, h = v && v.videoHeight;
+    el.textContent = !localCam ? 'Set on the camera phone' : localCam.running && w ? `${w}×${h} from the camera, detection at ${localCam.W}×${localCam.H}` + (Math.max(w, h) <= 1280 ? '. No sharper picture available' : `. ${(Math.max(w, h) / Math.max(localCam.W, localCam.H)).toFixed(1)}× more detail for close calls`) : 'Shown when the camera is on';
+  }
+  if (localCam) localCam.on('status', renderCamRes);
+  { const box = $('#camResDD'); if (box) box.appendChild(dropdown([{ v: '4k', t: '4K' }, { v: 'hd', t: 'HD' }], settings.camRes === 'hd' ? 'hd' : '4k', async v => {
+      settings.camRes = v; saveSettings(); if (!localCam) return; localCam.hiRes = v !== 'hd';
+      if (localCam.running) { localCam.stop(); await localCam.start(); }
+      renderCamRes(); toast(v === 'hd' ? 'Camera set to HD' : 'Camera set to 4K'); })); }
   const camConfigured = () => ROLE === 'board' ? !!settings.linkCode : !!settings.cal || !!settings.linkCode2;
   vision.thr = settings.thr; vision.minFrac = settings.minSize / 10000; vision.lenSamples = (settings.lenSamples || []).slice(); vision.pointSamples = (settings.pointSamples || []).slice();
   if (settings.cal) vision.setCalibration(settings.cal);
