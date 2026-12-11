@@ -1034,6 +1034,14 @@
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         let [x, y] = O.apply(g.Hib, ix, iy);
         if (Math.hypot(x, y) > 235) return null;   // well off the board (a shadow or an arm on the wall, not a dart)
+        // The same limit for the other estimates (the "dart length" fallback, a tip behind a dart already in): from where
+        // the dart was last seen, the tip can't lie past light board where nothing changed.
+        const TRl = this.trace || {}, seenPt = tip.raw || tip;
+        if (!TRl.noLimit && (fin.how === 'model' || fin.how === 'behind') && seenPt) {
+          const dx = fin.x - seenPt.x, dy = fin.y - seenPt.y, want = Math.hypot(dx, dy);
+          if (want > 1) { const t = this.tipLimit(F, seenPt.x, seenPt.y, -dx / want, -dy / want, want);
+            if (t < want - 0.5) { fin.x = seenPt.x + dx / want * t; fin.y = seenPt.y + dy / want * t; fin.limited = true;
+              [x, y] = O.apply(g.Hib, fin.x + g.roi.x, fin.y + g.roi.y); } } }
         // Field check (every dart): on a light field or a red/green ring a dart always shows. If the dart visibly goes on
         // along its line past the tip we have, over fields where it would show, and then clearly ends there, the tip is
         // there: the trace stopped too early (e.g. at a gap over black) and the rest was guessed.
@@ -1256,6 +1264,31 @@
       return null;   // the dart visibly ends at (or before) the tip we have: nothing to add
     }
     return null;
+  };
+  // How far past (ex, ey) a tip may lie along -(ax, ay), at most `want` px: just before the first light board where
+  // nothing changed (a dark point would show there). Board behind darts already in doesn't count. Same rule as in pointFix.
+  Vision.prototype.tipLimit = function (F, ex, ey, ax, ay, want) {
+    const g = this.geo, R = this.ref, w = g.roi.w, h = g.roi.h, n = w * h, M = g.mask, TR = this.trace || {}, prev = this.prevTurn;
+    if (!F || !R) return want;
+    if (this._limRef !== R) { const vals = []; for (let i = 0; i < n; i += 7) if (M[i]) vals.push(R[i]); vals.sort((a, b) => a - b);
+      this._limLight = vals.length ? vals[Math.floor(vals.length * 0.9)] : 255; this._limRef = R; }
+    const light = this._limLight, sx = -ay, sy = ax;
+    const still = (u, v) => { for (const o of [-1, 0, 1]) { const xx = Math.round(u + sx * o), yy = Math.round(v + sy * o);
+        if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1) return false;
+        if (R[yy * w + xx] < light * (TR.stopLight || 0.45)) return false;
+        let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+        const f = F[yy * w + xx]; if (Math.max(f - mx, mn - f, 0) > (TR.stopQuiet || 8)) return false; } return true; };
+    const hidden = (u, v) => { if (!prev) return false; const xx = Math.round(u), yy = Math.round(v);
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = (yy + j) * w + xx + i; if (q >= 0 && q < prev.length && prev[q]) return true; } return false; };
+    let lastDark = 0;
+    for (let k = 1; k <= Math.ceil(want) + 2; k++) {
+      const u = ex - ax * k, v = ey - ay * k, xx = Math.round(u), yy = Math.round(v);
+      if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= h - 1) break;
+      if (hidden(u, v)) continue;
+      if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
+      if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) return Math.min(want, lastDark > 0 ? Math.max(lastDark, k - 1.5) : Math.max(0, k - 1.5));
+    }
+    return want;
   };
   Vision.prototype.bullR = function () { const c = this.cal, b = c && c.bullR; return b && b.length === 2 && b[0] > 3 && b[1] > b[0] ? b : null; };
   Vision.prototype.wireCheck = function (fx, fy, bx, by) {
@@ -1633,6 +1666,36 @@
     if (ext < 3) ext = 0;
     res.faint = ext;
     const total = seen + ext;
+    // ONE limit for every added point: from the visible end (ex, ey), walk along the line. A dark point over a light
+    // field where nothing changed would show, so the tip can be at most just before the first such light board ("hi",
+    // px from the visible end). Every estimate below is clamped to [0, hi]; on dark board nothing limits it.
+    const still = (u, v) => {   // light board, unchanged (edge-tolerant, across a 3 px band)
+      for (const o of [-1, 0, 1]) { const xx = Math.round(u + sx * o), yy = Math.round(v + sy * o);
+        if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) return false;
+        if (R[yy * w + xx] < light * (TR.stopLight || 0.45)) return false;
+        let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+        const f = F[yy * w + xx]; if (Math.max(f - mx, mn - f, 0) > (TR.stopQuiet || 8)) return false; }
+      return true; };
+    const prev = this.prevTurn;
+    const hidden = (u, v) => { if (!prev) return false; const xx = Math.round(u), yy = Math.round(v);
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = (yy + j) * w + xx + i; if (q >= 0 && q < prev.length && prev[q]) return true; } return false; };
+    const limit = (ex, ey, want) => {   // how far past (ex, ey) the point may go, at most `want`
+      if (!F || TR.noLimit) return want;
+      let lastDark = 0;
+      for (let k = 1; k <= Math.ceil(want) + 2; k++) {
+        const u = ex - ax * k, v = ey - ay * k, xx = Math.round(u), yy = Math.round(v);
+        if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) break;
+        if (hidden(u, v)) continue;                       // behind a dart already in: can't tell, no limit from here
+        if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
+        if (still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) {
+          const hi = lastDark > 0 ? Math.max(lastDark, k - 1.5) : Math.max(0, k - 1.5);
+          if (TR.dbgPF) console.log('LIMIT', hi, 'of', want.toFixed(1));
+          return Math.min(want, hi);
+        }
+      }
+      return want; };
+    const place = (ex, ey, want, how) => { const t = limit(ex, ey, want);
+      return Object.assign(res, { x: ex - ax * t, y: ey - ay * t, how: t < 0.5 ? 'traced' : how, limited: t < want - 0.5 || undefined }); };
     if (TR.dbgPF) console.log('PF', JSON.stringify({seen:+seen.toFixed(1), elen:+e.len.toFixed(1), dark, endDark, con:res.contrast, ext, how: out.how, light}));
     if (seen >= e.len) return ext > 0 ? Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' }) : res;
     if (ext > 0) {
@@ -1647,45 +1710,17 @@
       const trailLight = tc && tb / tc >= light * (TR.trailLight || 0.75);
       const fadeDark = TR.fadeAny || ((!fc || fb / fc < light * 0.45) && !trailLight);
       if (TR.dbgPF) console.log('FADE', JSON.stringify({trail: tc && tb / tc, seen, ext, elen: e.len, fb: fc && fb / fc, light, fadeDark, ox: out.x, oy: out.y, fx, fy}));
-      if (!TR.noFullDark && dark && fadeDark && total < e.len) return Object.assign(res, { x: out.x - ax * (e.len - seen), y: out.y - ay * (e.len - seen), how: 'traced' });
+      if (!TR.noFullDark && dark && fadeDark && total < e.len) return place(out.x - ax * ext, out.y - ay * ext, e.len - seen - ext, 'traced');
       if (total >= 0.6 * e.len) return Object.assign(res, { x: out.x - ax * ext, y: out.y - ay * ext, how: 'traced' });
     } else if (dark ? seen >= 0.75 * e.len : seen >= 0.9 * e.len) {
       // nothing more to see: most of the point is in view, so it really ends there (e.g. right at a wire)
       return res;
     }
-    // No adding a point across light board: if the dart visibly ends and the board right after that end is a light field
-    // where nothing changed, a dark point would show there, so there is no more point: the visible end is the tip.
-    // (Only stops this one jump; a point that runs straight into a dark field still gets its length.)
-    if (F && !TR.noLightStop) {
-      const ex = out.x - ax * ext, ey = out.y - ay * ext, reach = Math.max(1, e.len - seen - ext);
-      const still = (u, v) => {   // light board, unchanged (edge-tolerant, across a 3 px band)
-        for (const o of [-1, 0, 1]) { const xx = Math.round(u + sx * o), yy = Math.round(v + sy * o);
-          if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) return false;
-          if (R[yy * w + xx] < light * (TR.stopLight || 0.45)) return false;
-          let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[(yy + j) * w + xx + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
-          const f = F[yy * w + xx]; if (Math.max(f - mx, mn - f, 0) > (TR.stopQuiet || 8)) return false; }
-        return true; };
-      let run = 0; for (let k = 1; k <= Math.min(reach, 12); k++) { if (still(ex - ax * k, ey - ay * k)) run++; else break; }
-      if (TR.dbgPF) console.log('LIGHTSTOP', run, reach.toFixed(1));
-      if (run >= Math.min(3, reach)) return Object.assign(res, { x: ex, y: ey, how: 'traced', lightStop: true });
-      // the same along the whole added point: if it would run out of a dark field into light board where nothing
-      // changed, the point ends in the dark, just before the light (a dark point on the light field would show)
-      if (!TR.noCutLight) {
-        const full = e.len - seen - ext; let lastDark = -1;
-        for (let k = 1; k <= Math.ceil(full) + 1; k++) {
-          const u = ex - ax * k, v = ey - ay * k, xx = Math.round(u), yy = Math.round(v);
-          if (xx < 1 || yy < 1 || xx >= w - 1 || yy >= g.roi.h - 1) break;
-          if (R[yy * w + xx] < light * 0.35) { lastDark = k; continue; }
-          if (lastDark > 0 && still(u, v) && still(ex - ax * (k + 1), ey - ay * (k + 1))) {
-            const stop = Math.max(lastDark, k - 1.5);
-            if (TR.dbgPF) console.log('CUTLIGHT at', stop, 'of', full.toFixed(1));
-            if (stop < full) return Object.assign(res, { x: ex - ax * stop, y: ey - ay * stop, how: 'point', cutLight: true });
-            break;
-          }
-        }
-      }
-    }
-    // the point is hidden: project along the dart's line in the picture (keeps the sideways position exact), at the 3D length
+    // the point is hidden: add the rest of a point from the visible end along the dart's line (keeps the sideways
+    // position exact), within the limit (never across light board where nothing changed)
+    if (!TR.oldTip) { const ex = out.x - ax * ext, ey = out.y - ay * ext;
+      const want = Math.hypot(B[0] - ox - ax * e.len - ex, B[1] - oy - ay * e.len - ey);
+      return place(ex, ey, want, 'point'); }
     return Object.assign(res, { x: B[0] - ox - ax * e.len, y: B[1] - oy - ay * e.len, how: 'point' });
   };
   // Only the flights are in view (the rest is behind another dart, or out of the picture). The flights' outline says
