@@ -726,7 +726,7 @@
       this.listeners = {};
       this.thr = 14; this.minFrac = 0.0012; this.maxFrac = 0.10; this.stableNeeded = 4;
       this.cal = null; this.running = false; this.status = 'off'; this.last = null;
-      this.hiRes = true;            // ask the camera for 4K (the sharp second look crops from the full picture)
+      this.hiRes = false;           // true: ask the camera for 4K (the sharp second look crops from the full picture)
     }
     emitDiag(extra) {
       if (!this.listeners.diag) return;
@@ -1857,6 +1857,9 @@
   // Is this blob just the flights? Much shorter than a whole dart would look here, and much wider than a barrel.
   Vision.prototype.flightOnly = function (blob, tip) {
     const g = this.geo, cam = g && g.cam; if (!cam || blob.length < 30) return false;
+    // a long piece with one thin end (a barrel and point) and one wide end is a whole dart, just at an odd angle
+    // (e.g. one that bounced off another dart and hangs): not flights only
+    if (!(this.trace || {}).noThinEnd && tip.elong > 2.5 && tip.wTip && tip.wFar && tip.wTip < 0.35 * tip.wFar) return false;
     const w = g.roi.w, ox = g.roi.x, oy = g.roi.y, up = 15 * Math.PI / 180, u = [0, Math.sin(up), Math.cos(up)];
     const [bx, by] = O.apply(g.Hib, tip.x + ox, tip.y + oy), p0 = cam.project(bx, by, 0), p1 = cam.project(bx + u[0] * 140, by + u[1] * 140, u[2] * 140);
     let dx = p1[0] - p0[0], dy = p1[1] - p0[1]; const Lpx = Math.hypot(dx, dy); if (Lpx < 20 || !(p0[2] > 0)) return false; dx /= Lpx; dy /= Lpx;
