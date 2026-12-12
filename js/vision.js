@@ -1243,9 +1243,9 @@
     // light or coloured field after the end: the point would show there, so the dart ends where that field starts.
     // The walk goes on past the first look's tip as long as the dart does: a barrel over black shows only in bands
     // (its dark parts are as dark as the board), so over a dark field a gap of several mm is still the same dart.
-    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (!TR.noSharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
+    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (TR.sharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
     let lightRun = 0, allDark = true;
-    for (let t = -(TR.sharpBack || 12) * pxS; t <= reach; t += step) {
+    for (let t = -(TR.sharpBack || 4) * pxS; t <= reach; t += step) {
       if (o0x + ux * t < 1 || o0y + uy * t < 1 || o0x + ux * t > sz - 2 || o0y + uy * t > sz - 2) break;
       const ax = o0x + ux * t, ay = o0y + uy * t;
       let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(ax - uy * o, ay + ux * o));
@@ -1259,7 +1259,7 @@
       // over black a dark barrel matches the board's brightness, but not its speckled texture: the average pixel
       // difference across the dart, against the same measure on board beside the dart (the noise of the two pictures)
       let tex = false;
-      if (!TR.noSharpLong && !TR.noSharpTex) { const mad = (cx, cy) => { let s2 = 0, k2 = 0; for (let a2 = -1; a2 <= 1; a2++) for (const o of [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]) {
+      if (TR.sharpLong && !TR.noSharpTex) { const mad = (cx, cy) => { let s2 = 0, k2 = 0; for (let a2 = -1; a2 <= 1; a2++) for (const o of [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]) {
             const qx = cx + ux * a2 * 0.5 - uy * o, qy = cy + uy * a2 * 0.5 + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); if (r0 != null && c0 != null) { s2 += Math.abs(c0 - r0); k2++; } } return k2 ? s2 / k2 : 0; };
         const side = 5 * pxS, nz = Math.max(3, Math.min(mad(ax - uy * side, ay + ux * side), mad(ax + uy * side, ay - ux * side)));
         tex = mad(ax, ay) >= Math.max(TR.sharpTexMin || 14, nz * (TR.sharpTexK || 3.5)); }
@@ -1268,7 +1268,23 @@
       if (TR.dbgWalk) console.log('W', (t / pxS).toFixed(2), Math.round(c), Math.round(dk), yr && Math.round(yr), yc && Math.round(yc));
       if (lastHit === t) continue;
       { if (TR.sharpLight && yr != null && yr >= 90 && c < Ts && dk < 15) lightRun += step; else lightRun = 0;
-        if (lastHit != null && (t - lastHit > (allDark && !TR.noSharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
+        if (lastHit != null && (t - lastHit > (allDark && TR.sharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
+    }
+    // The point as you'd see it: a thin dark line running on from the barrel, darker than the board just beside it,
+    // which the board before didn't have there. Its end is the tip. Followed from a little behind the first look's tip
+    // up to a short way past it; small breaks (a wire under the point) are bridged.
+    if (TR.sharpRidge) {
+      const side = (TR.ridgeSide || 1.4) * pxS, rid = (Yimg, x, y) => { let c0 = 255; for (const o of [-0.5, 0, 0.5]) { const v = at(Yimg, x - uy * o, y + ux * o); if (v != null) c0 = Math.min(c0, v); }
+        const l = at(Yimg, x - uy * side, y + ux * side), r2 = at(Yimg, x + uy * side, y - ux * side); return l == null || r2 == null ? 0 : Math.min(l, r2) - c0; };
+      let last = null; const RT = TR.ridgeT || 25, bridge = (TR.ridgeGap || 0.8) * pxS;
+      for (let t = -(TR.ridgeBack || 6) * pxS; t <= (TR.ridgeReach || 8) * pxS; t += 0.5) {
+        const ax = o0x + ux * t, ay = o0y + uy * t; if (ax < 2 || ay < 2 || ax > sz - 3 || ay > sz - 3) break;
+        const rc = rid(YC, ax, ay), rr = rid(YR, ax, ay), yr0 = at(YR, ax, ay), yc0 = at(YC, ax, ay);
+        const on = (rc - Math.max(0, rr) >= RT) || (yr0 != null && yc0 != null && yr0 - yc0 >= (TR.sharpDk || 35) && yc0 < 100);
+        if (TR.dbgRidge) console.log('R', (t / pxS).toFixed(2), Math.round(rc), Math.round(rr), Math.round(yr0), Math.round(yc0), on);
+        if (on) last = t; else if (last != null && t - last > bridge) break;
+      }
+      if (last != null) lastHit = last;
     }
     if (lastHit == null) return null;
     E = [o0x + ux * lastHit, o0y + uy * lastHit];
@@ -1290,7 +1306,7 @@
     if (r > 15.9 && r < 170) { const k = Math.round((ang * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180, dd = Math.abs(r * Math.sin(ang - tb)); if (dd < (TR.sharpCand || 4)) cands.push({ type: 'rad', t: tb, d: dd }); }
     const out = { E: bE, Epx: E, endMm: lastHit / pxS, wires: [] };
     // the dart clearly goes on (or stops) somewhere else than the first look's tip: score from where it really ends
-    let X = bx, Y0 = by; if (!TR.noSharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
+    let X = bx, Y0 = by; if (TR.sharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
     for (const c of cands.sort((p, q) => p.d - q.d)) {
       // the wire through the point of the wire nearest E, direction across ('+' = outwards / anticlockwise normal)
       let here, nrm, along;
@@ -1328,9 +1344,24 @@
       if (agree < Math.max(TR.sharpMin || 5, found.length * (TR.sharpAgree || 0.5))) continue;
       const w0 = [h0[0] + nx * delta, h0[1] + ny * delta], dE = ((E[0] - w0[0]) * nx + (E[1] - w0[1]) * ny) / pxS;   // mm, + = '+' side
       const lo = TR.sharpLum || 2.2, lum = sd => at(YR, w0[0] + nx * sd * lo * pxS, w0[1] + ny * sd * lo * pxS), lp = lum(1), lm = lum(-1);
-      let side = 0; const near = TR.sharpNear || 0.5;
+      let side = 0; let near = TR.sharpNear || 0.5;
+      // the end of the point clearly seen (dark over a light field just before the end): no need to guess, the side
+      // the end is on is the side, down to a fraction of a millimetre
+      { const qx = E[0] - ux * 0.4 * pxS, qy = E[1] - uy * 0.4 * pxS, yr1 = at(YR, qx, qy), yc1 = at(YC, qx, qy);
+        const px2 = E[0] + ux * 0.6 * pxS, py2 = E[1] + uy * 0.6 * pxS, yr2 = at(YR, px2, py2), yc2 = at(YC, px2, py2);
+        const endsHere = lastHit < reach - 1 * pxS && yr2 != null && yc2 != null && Math.abs(yr2 - yc2) < 20;   // and really ends there
+        if (!TR.noClearEnd && endsHere && yr1 != null && yc1 != null && yr1 > 90 && yr1 - yc1 >= 35) near = TR.sharpClearNear || 0.15; }
       if (dE >= near) side = 1; else if (dE <= -near) side = -1;
-      else if (lp != null && lm != null) { if (lp < 60 && lm > 1.8 * lp) side = 1; else if (lm < 60 && lp > 1.8 * lm) side = -1; }
+      else if (lp != null && lm != null) {
+        // The dark side only when a dark point is seen running up to the wire over the light side: the dart came over
+        // the light field (the point shows there) and the point stops at the wire, so it went on into the black. A dart
+        // coming over the black whose point ends close to the wire on the light side shows its point there: no rule.
+        const bx2 = E[0] - ux * 1.2 * pxS, by2 = E[1] - uy * 1.2 * pxS, sApp = Math.sign((bx2 - w0[0]) * nx + (by2 - w0[1]) * ny);
+        const yrA = at(YR, bx2, by2), ycA = at(YC, bx2, by2), seenOverLight = yrA != null && ycA != null && yrA > 90 && yrA - ycA >= 35;
+        const okP = TR.noSeenPoint || (seenOverLight && sApp === -1), okM = TR.noSeenPoint || (seenOverLight && sApp === 1);
+        if (lp < 60 && lm > 1.8 * lp && okP) side = 1; else if (lm < 60 && lp > 1.8 * lm && okM) side = -1;
+        // light or coloured on both sides: a dark point shows on either, so the end we see is the end. Take its side.
+        else if (!TR.noSharpBothLight && lp > 90 && lm > 90 && Math.abs(dE) >= (TR.sharpMinSide || 0.15)) side = Math.sign(dE); }
       const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
       out.wires.push({ w0: w0.map(v => +v.toFixed(1)), n: [nx, ny].map(v => +v.toFixed(3)), Epx: E.map(v => +v.toFixed(1)), type: c.type, dE: +dE.toFixed(2), lp: lp && Math.round(lp), lm: lm && Math.round(lm), side, cur });
       if (!side || side === cur) continue;
