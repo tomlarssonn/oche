@@ -995,7 +995,7 @@
         const nE = diffTol3(F, this.empty, g.mask, thr, W, H);
         if (nE < minPx) {
           blend(this.empty, F); this.ref = F.slice();
-          this.mode = 'watch'; this.turnPx = null; this.setStatus('watching'); this.emit('cleared');
+          this.mode = 'watch'; this.turnPx = null; this.wantSharp = true; this.setStatus('watching'); this.emit('cleared');
         } else this.setStatus('pull');
         return;
       }
@@ -1114,11 +1114,12 @@
         if (!best || bo < p.px.length * 0.6 || best.length > p.px.length * 1.8) continue;
         let shp = null;
         if (p.sharp && p.d.img && nearWire(p.d.x, p.d.y) < 5) { try { shp = this.sharpCrops(p); } catch (e) { /* only for checking */ } }
+        p.sharp = null;   // done with its 'before' picture (frees the canvas)
         this.ref = p.ref; this.recRef = p.ref; this.prevTurn = p.prevTurn; this.cur = F;
         const d = this.scoreBlob(F, best, p.thr, minPx, maxPx, W, H, true);
         if (!d) continue;
         // the sharp look: in the full-size crops, which side of the nearby wire is the tip on?
-        if (shp && p.fin && p.fin.far && (this.trace || {}).sharp && (d.how === 'traced' || d.how === 'seen' || d.how === 'point')) { try {
+        if (shp && shp.refAge < 8000 && p.fin && p.fin.far && !(this.trace || {}).noSharp && (d.how === 'traced' || d.how === 'seen' || d.how === 'point')) { try {
           const s2 = this.sharpLook(shp, p.fin, p.fin.far, d.x, d.y);
           if (s2 && s2.moved) { const sc = O.scoreAt(s2.x, s2.y); Object.assign(d, sc, { x: s2.x, y: s2.y, wire: 'sharp' }); }
         } catch (e) { /* keep */ } }
@@ -1193,7 +1194,8 @@
     this.sharpPool = this.sharpPool || [];
     const busy = new Set([this.sharp && this.sharp.c].concat((this.pending || []).map(p => p.sharp && p.sharp.c)));
     let c = this.sharpPool.find(q => !busy.has(q));
-    if (!c) { if (this.sharpPool.length >= 3) return; c = document.createElement('canvas'); this.sharpPool.push(c); }
+    // never keep an old picture as 'before': no free canvas means no sharp look for the next dart
+    if (!c) { if (this.sharpPool.length >= 5) { this.sharp = null; return; } c = document.createElement('canvas'); this.sharpPool.push(c); }
     if (c.width !== x1 - x0 || c.height !== y1 - y0) { c.width = x1 - x0; c.height = y1 - y0; }
     c.getContext('2d', { willReadFrequently: true }).drawImage(this.video, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
     this.sharp = { c, x0, y0, S, vw, vh, shake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, at: Date.now() };
@@ -1208,7 +1210,7 @@
     const sz = sh.sz, n = sz * sz, S = sh.S, dec = (b) => typeof b === 'string' ? (typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(b, 'base64')) : Uint8Array.from(atob(b), ch => ch.charCodeAt(0))) : b;
     const R = dec(sh.ref), C = dec(sh.cur);
     const Y = (A) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = (A[i] + 2 * A[n + i] + A[2 * n + i]) / 4; return o; };
-    const RP = [R.subarray(0, n), R.subarray(n, 2 * n), R.subarray(2 * n, 3 * n)];
+    const RP = [R.subarray(0, n), R.subarray(n, 2 * n), R.subarray(2 * n, 3 * n)], CP = [C.subarray(0, n), C.subarray(n, 2 * n), C.subarray(2 * n, 3 * n)];
     const YR = Y(R), YC = Y(C), at = (A, x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= sz - 1 || y0 >= sz - 1) return null;
       const ax = x - x0, ay = y - y0, i = y0 * sz + x0; return (A[i] * (1 - ax) + A[i + 1] * ax) * (1 - ay) + (A[i + sz] * (1 - ax) + A[i + sz + 1] * ax) * ay; };
     // change at a pixel: any colour plane differs from all of the reference's 3x3 neighbourhood
@@ -1219,7 +1221,7 @@
     const ox = g.roi.x, oy = g.roi.y, bF = O.apply(g.Hib, fin.x + ox, fin.y + oy), shk = sh.curShake || { dx: 0, dy: 0 };
     const map = (x, y) => { const p = O.apply(g.Hbi, x, y); return [(p[0] + shk.dx) * S - sh.x, (p[1] + shk.dy) * S - sh.y]; };
     const m1 = map(bF[0] + 1, bF[1]), m0 = map(bF[0], bF[1]), pxS = Math.hypot(m1[0] - m0[0], m1[1] - m0[1]);   // sharp px per mm (about)
-    let ux = fin.x - far.x, uy = fin.y - far.y; const ul = Math.hypot(ux, uy); if (!ul || pxS < 1.2) return null; ux /= ul; uy /= ul;
+    let ux = fin.x - far.x, uy = fin.y - far.y; const ul = Math.hypot(ux, uy); if (!ul || pxS < (TR.sharpMinPx || 0.9)) return null; ux /= ul; uy /= ul;
     const T = TR.sharpT || 14, step = 0.5, gapPx = 1.2 * pxS; let E = null, lastHit = null;
     // the dart's centre line in the sharp picture: the middle of the changed band across the dart at a few places
     // behind the tip, a line through those middles (as for the barrel in the normal picture)
@@ -1239,19 +1241,34 @@
     // E: walk along the dart's line through the tip; the last place with change before 1.2 mm of none
     // A clear change always counts. A faint one only over a dark field (a dark point over black hardly shows). Undisturbed
     // light or coloured field after the end: the point would show there, so the dart ends where that field starts.
-    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS; let lightRun = 0;
-    for (let t = -4 * pxS; t <= 6 * pxS; t += step) {
+    // The walk goes on past the first look's tip as long as the dart does: a barrel over black shows only in bands
+    // (its dark parts are as dark as the board), so over a dark field a gap of several mm is still the same dart.
+    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (!TR.noSharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
+    let lightRun = 0, allDark = true;
+    for (let t = -(TR.sharpBack || 12) * pxS; t <= reach; t += step) {
+      if (o0x + ux * t < 1 || o0y + uy * t < 1 || o0x + ux * t > sz - 2 || o0y + uy * t > sz - 2) break;
       const ax = o0x + ux * t, ay = o0y + uy * t;
       let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(ax - uy * o, ay + ux * o));
+      if (!TR.noSharpExact) { // pixel for pixel (a sharp crop and its snapshot line up well): needs 2 of 5 places across the dart
+        let k2 = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) { let dmax = 0; for (let k = 0; k < 3; k++) { const a0 = at(RP[k], ax - uy * o, ay + ux * o), a1 = at(CP[k], ax - uy * o, ay + ux * o); if (a0 != null && a1 != null) dmax = Math.max(dmax, Math.abs(a1 - a0)); } if (dmax >= (TR.sharpExT || 45)) k2++; }
+        if (k2 >= 2) c = Math.max(c, Ts); }
       const yr = at(YR, ax, ay), yc = at(YC, ax, ay);
       // the dark point over a lighter field, compared pixel for pixel (the edge-tolerant change can't see it right
       // at a border, where the 3x3 neighbourhood already holds the dark field)
       let dk = 0; for (const o of [-0.75, 0, 0.75]) { const r0 = at(YR, ax - uy * o, ay + ux * o), c0 = at(YC, ax - uy * o, ay + ux * o); if (r0 != null && c0 != null && c0 < (TR.sharpDarkC || 100)) dk = Math.max(dk, r0 - c0); }
-      if (c >= Ts || dk >= (TR.sharpDk || 35)) { lastHit = t; lightRun = 0; }
+      // over black a dark barrel matches the board's brightness, but not its speckled texture: the average pixel
+      // difference across the dart, against the same measure on board beside the dart (the noise of the two pictures)
+      let tex = false;
+      if (!TR.noSharpLong && !TR.noSharpTex) { const mad = (cx, cy) => { let s2 = 0, k2 = 0; for (let a2 = -1; a2 <= 1; a2++) for (const o of [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]) {
+            const qx = cx + ux * a2 * 0.5 - uy * o, qy = cy + uy * a2 * 0.5 + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); if (r0 != null && c0 != null) { s2 += Math.abs(c0 - r0); k2++; } } return k2 ? s2 / k2 : 0; };
+        const side = 5 * pxS, nz = Math.max(3, Math.min(mad(ax - uy * side, ay + ux * side), mad(ax + uy * side, ay - ux * side)));
+        tex = mad(ax, ay) >= Math.max(TR.sharpTexMin || 14, nz * (TR.sharpTexK || 3.5)); }
+      if (c >= Ts || dk >= (TR.sharpDk || 35) || tex) { lastHit = t; lightRun = 0; allDark = true; }
+      else if (!(yr != null && yr < 70)) allDark = false;
       if (TR.dbgWalk) console.log('W', (t / pxS).toFixed(2), Math.round(c), Math.round(dk), yr && Math.round(yr), yc && Math.round(yc));
       if (lastHit === t) continue;
       { if (TR.sharpLight && yr != null && yr >= 90 && c < Ts && dk < 15) lightRun += step; else lightRun = 0;
-        if (lastHit != null && (t - lastHit > gapPx || lightRun >= lightGap)) break; }
+        if (lastHit != null && (t - lastHit > (allDark && !TR.noSharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
     }
     if (lastHit == null) return null;
     E = [o0x + ux * lastHit, o0y + uy * lastHit];
@@ -1271,8 +1288,9 @@
     const br = this.bullR(), rings = br ? [br[0], br[1]].concat(RINGS.slice(2)) : RINGS;
     for (const q of rings) if (Math.abs(r - q) < (TR.sharpCand || 4)) cands.push({ type: 'ring', R: q, d: Math.abs(r - q) });
     if (r > 15.9 && r < 170) { const k = Math.round((ang * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180, dd = Math.abs(r * Math.sin(ang - tb)); if (dd < (TR.sharpCand || 4)) cands.push({ type: 'rad', t: tb, d: dd }); }
-    const out = { E: bE, endMm: lastHit / pxS, wires: [] }; if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
-    let X = bx, Y0 = by;
+    const out = { E: bE, Epx: E, endMm: lastHit / pxS, wires: [] };
+    // the dart clearly goes on (or stops) somewhere else than the first look's tip: score from where it really ends
+    let X = bx, Y0 = by; if (!TR.noSharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
     for (const c of cands.sort((p, q) => p.d - q.d)) {
       // the wire through the point of the wire nearest E, direction across ('+' = outwards / anticlockwise normal)
       let here, nrm, along;
