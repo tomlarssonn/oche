@@ -1030,7 +1030,13 @@
         const cx = c.x / px.length + g.roi.x, cy = c.y / px.length + g.roi.y;
         const [bx, by] = O.apply(g.Hib, cx, cy);
         const nd = normalDir(g.Hbi, bx, by, g.f, this.W / 2, this.H / 2);
-        const tip = tipOf(px, g.roi.w, nd);
+        let tip = tipOf(px, g.roi.w, nd);
+        // only the flights seen: before guessing a hidden tip, look along where the dart must run for more of it (the
+        // barrel and point coming out again behind a dart already in). Found: join it, and trace that like any dart.
+        if (!(this.trace || {}).noCorridor && this._bin) { try { if (this.flightOnly(px, tip)) { const piece = this.corridorPiece(px, tip);
+          if (piece) { px = px.concat(piece); const c2 = px.reduce((a, p) => { a.x += p % g.roi.w; a.y += Math.floor(p / g.roi.w); return a; }, { x: 0, y: 0 });
+            const [b2x, b2y] = O.apply(g.Hib, c2.x / px.length + g.roi.x, c2.y / px.length + g.roi.y); const nd2 = normalDir(g.Hbi, b2x, b2y, g.f, this.W / 2, this.H / 2) || nd;
+            tip = tipOf(px, g.roi.w, nd2); } } } catch (e) { /* guess as before */ } }
         const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         let [x, y] = O.apply(g.Hib, ix, iy);
@@ -1096,7 +1102,7 @@
       for (const p of list) {
         if (!p.ref || p.ref.length !== F.length) continue;
         const bin = new Uint8Array(W * H);
-        diffTol3(F, p.ref, g.mask, p.thr, W, H, bin);
+        diffTol3(F, p.ref, g.mask, p.thr, W, H, bin); this._bin = bin;
         const mark = new Uint8Array(W * H); for (const q of p.px) mark[q] = 1;
         let best = null, bo = 0;
         for (const b of this.joinAlongDart(blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx))) {
@@ -1112,7 +1118,7 @@
         const d = this.scoreBlob(F, best, p.thr, minPx, maxPx, W, H, true);
         if (!d) continue;
         // the sharp look: in the full-size crops, which side of the nearby wire is the tip on?
-        if (shp && p.fin && p.fin.far && !(this.trace || {}).noSharp && (d.how === 'traced' || d.how === 'seen' || d.how === 'point')) { try {
+        if (shp && p.fin && p.fin.far && (this.trace || {}).sharp && (d.how === 'traced' || d.how === 'seen' || d.how === 'point')) { try {
           const s2 = this.sharpLook(shp, p.fin, p.fin.far, d.x, d.y);
           if (s2 && s2.moved) { const sc = O.scoreAt(s2.x, s2.y); Object.assign(d, sc, { x: s2.x, y: s2.y, wire: 'sharp' }); }
         } catch (e) { /* keep */ } }
@@ -1132,7 +1138,7 @@
     const g = this.geo; this.recRef = this.ref;
     {
       const bin = new Uint8Array(W * H);
-      const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin);
+      const n = diffTol3(F, this.ref, g.mask, thr, W, H, bin); this._bin = bin;
       if (this.wantMask) this.lastMask = { bin, w: W, h: H, roi: g.roi };
       if (n < minPx) { blend(this.ref, F); if (this.wantSharp && !this.replaying) { try { this.sharpSnap(); } catch (e) { this.sharp = null; } this.wantSharp = false; } this.setStatus('watching'); return; }
       if (n > maxPx) { this.setStatus('blocked'); return; }
@@ -1203,7 +1209,7 @@
     const R = dec(sh.ref), C = dec(sh.cur);
     const Y = (A) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = (A[i] + 2 * A[n + i] + A[2 * n + i]) / 4; return o; };
     const RP = [R.subarray(0, n), R.subarray(n, 2 * n), R.subarray(2 * n, 3 * n)];
-    const YR = Y(R), at = (A, x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= sz - 1 || y0 >= sz - 1) return null;
+    const YR = Y(R), YC = Y(C), at = (A, x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= sz - 1 || y0 >= sz - 1) return null;
       const ax = x - x0, ay = y - y0, i = y0 * sz + x0; return (A[i] * (1 - ax) + A[i + 1] * ax) * (1 - ay) + (A[i + sz] * (1 - ax) + A[i + sz + 1] * ax) * ay; };
     // change at a pixel: any colour plane differs from all of the reference's 3x3 neighbourhood
     const chg = (x, y) => { const u = Math.round(x), v = Math.round(y); if (u < 1 || v < 1 || u >= sz - 1 || v >= sz - 1) return 0; let best = 0;
@@ -1231,12 +1237,31 @@
         const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let vx = Math.cos(th), vy = Math.sin(th); if (vx * ux + vy * uy < 0) { vx = -vx; vy = -vy; }
         if (vx * ux + vy * uy > Math.cos(12 * Math.PI / 180)) { const k = (sh.tip[0] - mx) * vx + (sh.tip[1] - my) * vy; o0x = mx + vx * k; o0y = my + vy * k; ux = vx; uy = vy; } } }
     // E: walk along the dart's line through the tip; the last place with change before 1.2 mm of none
+    // A clear change always counts. A faint one only over a dark field (a dark point over black hardly shows). Undisturbed
+    // light or coloured field after the end: the point would show there, so the dart ends where that field starts.
+    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS; let lightRun = 0;
     for (let t = -4 * pxS; t <= 6 * pxS; t += step) {
-      let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(o0x + ux * t - uy * o, o0y + uy * t + ux * o));
-      if (c >= T) lastHit = t; else if (lastHit != null && t - lastHit > gapPx) break;
+      const ax = o0x + ux * t, ay = o0y + uy * t;
+      let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(ax - uy * o, ay + ux * o));
+      const yr = at(YR, ax, ay), yc = at(YC, ax, ay);
+      // the dark point over a lighter field, compared pixel for pixel (the edge-tolerant change can't see it right
+      // at a border, where the 3x3 neighbourhood already holds the dark field)
+      let dk = 0; for (const o of [-0.75, 0, 0.75]) { const r0 = at(YR, ax - uy * o, ay + ux * o), c0 = at(YC, ax - uy * o, ay + ux * o); if (r0 != null && c0 != null && c0 < (TR.sharpDarkC || 100)) dk = Math.max(dk, r0 - c0); }
+      if (c >= Ts || dk >= (TR.sharpDk || 35)) { lastHit = t; lightRun = 0; }
+      if (TR.dbgWalk) console.log('W', (t / pxS).toFixed(2), Math.round(c), Math.round(dk), yr && Math.round(yr), yc && Math.round(yc));
+      if (lastHit === t) continue;
+      { if (TR.sharpLight && yr != null && yr >= 90 && c < Ts && dk < 15) lightRun += step; else lightRun = 0;
+        if (lastHit != null && (t - lastHit > gapPx || lightRun >= lightGap)) break; }
     }
     if (lastHit == null) return null;
     E = [o0x + ux * lastHit, o0y + uy * lastHit];
+    // the end on the point's own middle: just behind the end, the middle of the dark run across the dart
+    if (!TR.noSharpEndMid) { const tb = lastHit - 0.4 * pxS, bx0 = o0x + ux * tb, by0 = o0y + uy * tb, run = [];
+      for (let o = -2.5 * pxS; o <= 2.5 * pxS + 0.001; o += 0.25) { const qx = bx0 - uy * o, qy = by0 + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy);
+        run.push([o, (r0 != null && c0 != null && c0 < (TR.sharpDarkC || 100) && r0 - c0 >= (TR.sharpDk || 35)) || (TR.sharpMidChg && chg(qx, qy) >= Ts)]); }
+      let bestM = null; for (let i = 0; i < run.length; i++) if (run[i][1]) { let j = i; while (j + 1 < run.length && run[j + 1][1]) j++;
+        const m = (run[i][0] + run[j][0]) / 2; if (bestM == null || Math.abs(m) < Math.abs(bestM)) bestM = m; i = j; }
+      if (bestM != null && Math.abs(bestM) <= 2 * pxS) { E = [E[0] - uy * bestM, E[1] + ux * bestM]; if (TR.dbgSharp) console.log('SH end moved across', (bestM / pxS).toFixed(2), 'mm'); } }
     const bE = (() => { // E back on the board (inverse of map, by two Newton-free steps using the local scale)
       let b = [bF[0], bF[1]]; for (let k = 0; k < 3; k++) { const q = map(b[0], b[1]), qx = map(b[0] + 0.5, b[1]), qy = map(b[0], b[1] + 0.5);
         const a11 = (qx[0] - q[0]) * 2, a21 = (qx[1] - q[1]) * 2, a12 = (qy[0] - q[0]) * 2, a22 = (qy[1] - q[1]) * 2, det = a11 * a22 - a12 * a21; if (!det) break;
@@ -1259,14 +1284,16 @@
       const SPAN = TR.sharpSpan || 3;
       for (let s = -SPAN; s <= SPAN + 0.001; s += 0.5) {
         let px, py; if (c.type === 'ring') { const a2 = ang + s / c.R; [px, py] = map(c.R * Math.cos(a2), c.R * Math.sin(a2)); } else [px, py] = map(here[0] + along[0] * s, here[1] + along[1] * s);
+        // a wire is a thin metal line: brighter than both sides and greyish (a coloured ring is bright too, but saturated)
+        const sat = o => { let mx = 0, mn = 255; for (let k = 0; k < 3; k++) { const q = at(RP[k], px + nx * o, py + ny * o); if (q == null) return 255; mx = Math.max(mx, q); mn = Math.min(mn, q); } return mx - mn; };
         let best = 12, bo = null;
         for (let o = -win; o <= win; o += 0.5) { const m = at(YR, px + nx * o, py + ny * o), l = at(YR, px + nx * (o - wpx), py + ny * (o - wpx)), rr = at(YR, px + nx * (o + wpx), py + ny * (o + wpx));
-          if (m == null || l == null || rr == null) continue; const v = m - Math.max(l, rr); if (v > best) { best = v; bo = o; } }
+          if (m == null || l == null || rr == null) continue; const v = m - Math.max(l, rr); if (v > best && (TR.noSharpGrey || sat(o) < (TR.sharpSat || 70))) { best = v; bo = o; } }
         // the middle of the wire, not one of its edges: the bright line's middle, or (a dark or worn wire) the middle of
         // the band where the colour changes from one field to the other, measured across a full wire width
         if (bo != null && !TR.noSharpMid) { const v0 = best; let lo = bo, hi = bo;
           const bl = o => { const m = at(YR, px + nx * o, py + ny * o), l = at(YR, px + nx * (o - wpx), py + ny * (o - wpx)), rr = at(YR, px + nx * (o + wpx), py + ny * (o + wpx)); return m == null || l == null || rr == null ? -1 : m - Math.max(l, rr); };
-          while (lo - 0.25 > -win && bl(lo - 0.25) >= 0.8 * v0) lo -= 0.25; while (hi + 0.25 < win && bl(hi + 0.25) >= 0.8 * v0) hi += 0.25; bo = (lo + hi) / 2; }
+          const lim = 0.6 * pxS; while (lo - 0.25 > Math.max(-win, bo - lim) && bl(lo - 0.25) >= 0.8 * v0) lo -= 0.25; while (hi + 0.25 < Math.min(win, bo + lim) && bl(hi + 0.25) >= 0.8 * v0) hi += 0.25; bo = (lo + hi) / 2; }
         if (bo == null && !TR.noSharpEdge) {
           const hS = TR.noSharpMid ? 1 : Math.max(1, 0.8 * pxS), G = [];
           for (let o = -win + hS; o <= win - hS + 0.001; o += 0.25) { let gsum = 0, okk = true;
@@ -1275,7 +1302,7 @@
           let gi = -1, gb = 40; G.forEach(([o, v], i) => { if (v > gb) { gb = v; gi = i; } });
           if (gi >= 0) { let i0 = gi, i1 = gi; while (i0 > 0 && G[i0 - 1][1] >= 0.9 * gb) i0--; while (i1 < G.length - 1 && G[i1 + 1][1] >= 0.9 * gb) i1++;
             bo = TR.noSharpMid ? G[gi][0] : (G[i0][0] + G[i1][0]) / 2; } }
-        if (bo != null && Math.abs(bo) < win - 0.6) found.push(bo);
+        if (bo != null && Math.abs(bo) < win - 0.6) { found.push(bo); if (TR.dbgSharpPts) (out.pts = out.pts || []).push([px + nx * bo, py + ny * bo]); }
       }
       if (TR.dbgSharp) console.log('SH wire', c.type, c.R || c.t, 'found', found.map(v => (v / pxS).toFixed(1)).join(' '));
       if (found.length < (TR.sharpMin || 5)) continue;
@@ -1283,7 +1310,7 @@
       if (agree < Math.max(TR.sharpMin || 5, found.length * (TR.sharpAgree || 0.5))) continue;
       const w0 = [h0[0] + nx * delta, h0[1] + ny * delta], dE = ((E[0] - w0[0]) * nx + (E[1] - w0[1]) * ny) / pxS;   // mm, + = '+' side
       const lo = TR.sharpLum || 2.2, lum = sd => at(YR, w0[0] + nx * sd * lo * pxS, w0[1] + ny * sd * lo * pxS), lp = lum(1), lm = lum(-1);
-      let side = 0; const near = TR.sharpNear || 0.6;
+      let side = 0; const near = TR.sharpNear || 0.5;
       if (dE >= near) side = 1; else if (dE <= -near) side = -1;
       else if (lp != null && lm != null) { if (lp < 60 && lm > 1.8 * lp) side = 1; else if (lm < 60 && lp > 1.8 * lm) side = -1; }
       const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
@@ -1588,6 +1615,8 @@
   Vision.prototype.record = function (F, px, d, thr, minPx, maxPx, W, H) {
     const g = this.geo, w = g.roi.w, h = g.roi.h, n = w * h;
     let x0 = w, y0 = h, x1 = 0, y1 = 0; for (const p of px) { const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (d.img) { const tx = Math.round(d.img.x * this.W - g.roi.x), ty = Math.round(d.img.y * this.H - g.roi.y);   // the tip (also a guessed one)
+      if (tx >= 0 && ty >= 0 && tx < w && ty < h) { x0 = Math.min(x0, tx); x1 = Math.max(x1, tx); y0 = Math.min(y0, ty); y1 = Math.max(y1, ty); } }
     const m = 60; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
     const cw = x1 - x0 + 1, ch = y1 - y0 + 1, R = this.recRef || this.ref;
     const crop = (A, planes) => { const o = new Uint8Array(cw * ch * planes); for (let k = 0; k < planes; k++) for (let y = 0; y < ch; y++) o.set(A.subarray(k * n + (y + y0) * w + x0, k * n + (y + y0) * w + x0 + cw), k * cw * ch + y * cw); return o; };
@@ -1991,6 +2020,33 @@
     const span = q(T, 0.97) - q(T, 0.03), width = q(S, 0.97) - q(S, 0.03), wExp = cam.f * 6.5 / p0[2];
     return span < 0.5 * Lpx && width > 2.4 * wExp;
   };
+  // More of a dart whose flights alone were found: changed pixels in a narrow cone from the flights towards where its tip
+  // must be (up to a bit past the guessed tip), not part of the flights or of this turn's earlier darts. The largest piece
+  // there that lies along that line is the rest of the dart.
+  Vision.prototype.corridorPiece = function (blob, tip) {
+    const g = this.geo, bin = this._bin, TR = this.trace || {}; if (!g || !bin) return null;
+    this._corrProbe = true; let h; try { h = this.hiddenTip(blob, tip); } finally { this._corrProbe = false; } if (!h || !h.far) return null;
+    const w = g.roi.w, hh = g.roi.h, fx = h.far.x, fy = h.far.y; let vx = h.x - fx, vy = h.y - fy; const L = Math.hypot(vx, vy); if (L < 10) return null; vx /= L; vy /= L;
+    const mine = new Uint8Array(w * hh); for (const p of blob) mine[p] = 1;
+    const pv = this.prevTurn, cone = Math.tan((TR.corrDeg || 18) * Math.PI / 180), M = new Uint8Array(w * hh);
+    const ends = [[fx, fy], [fx + vx * L * 1.35, fy + vy * L * 1.35]], pad = L * 1.35 * cone + 8;
+    const x0 = Math.max(0, Math.floor(Math.min(ends[0][0], ends[1][0]) - pad)), x1 = Math.min(w - 1, Math.ceil(Math.max(ends[0][0], ends[1][0]) + pad));
+    const y0 = Math.max(0, Math.floor(Math.min(ends[0][1], ends[1][1]) - pad)), y1 = Math.min(hh - 1, Math.ceil(Math.max(ends[0][1], ends[1][1]) + pad));
+    let cnt = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (!bin[i] || mine[i] || (pv && pv[i])) continue;
+      const t = (x - fx) * vx + (y - fy) * vy, sd = Math.abs((x - fx) * vy - (y - fy) * vx);
+      if (t > L * 0.2 && t < L * 1.35 && sd <= Math.max(6, t * cone)) { M[i] = 1; cnt++; } }
+    if (cnt < 6) return null;
+    let best = null;
+    for (const pc of blobs(M, w, hh, 6, g.mergePx)) {
+      let sx = 0, sy = 0; for (const p of pc) { sx += p % w; sy += (p - p % w) / w; } sx /= pc.length; sy /= pc.length;
+      const t = (sx - fx) * vx + (sy - fy) * vy, sd = Math.abs((sx - fx) * vy - (sy - fy) * vx);
+      if (t < L * 0.3 || sd > Math.max(5, t * cone * 0.8) || pc.length < Math.max(8, blob.length * 0.03)) continue;
+      if (!best || pc.length > best.length) best = pc;
+    }
+    if (TR.dbgCorr) console.log('CORR cnt', cnt, 'piece', best && best.length, 'L', L.toFixed(0));
+    return best;
+  };
   Vision.prototype.hiddenTip = function (blob, tip) {
     const g = this.geo, cam = g && g.cam; if (!cam) return null;
     const w = g.roi.w, ox = g.roi.x, oy = g.roi.y, u = this.dartDir();
@@ -2006,7 +2062,20 @@
     if (!n) return null; fx /= n; fy /= n;
     const C = cam.C, D = cam.ray(fx + ox, fy + oy), lam = (L * u[2] - C[2]) / D[2]; if (!(lam > 0)) return null;
     const T = [C[0] + lam * D[0] - L * u[0], C[1] + lam * D[1] - L * u[1]], ti = cam.project(T[0], T[1], 0);
-    return { x: ti[0] - ox, y: ti[1] - oy, how: 'hidden', far: { x: fx, y: fy } };
+    let gx = ti[0] - ox, gy = ti[1] - oy;
+    // A hidden tip can only be where something hides it: behind a dart already in this turn. If the guess lands on board
+    // that is in plain view, the tip is not there: take the nearest hidden place along the dart's line instead.
+    const pv = this.prevTurn, TR = this.trace || {};
+    if (pv && !TR.noHideCheck && !this._corrProbe) {
+      const hh = g.roi.h, cov = (x, y) => { for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const X = Math.round(x) + i, Y = Math.round(y) + j; if (X >= 0 && Y >= 0 && X < w && Y < hh && pv[Y * w + X]) return true; } return false; };
+      if (!cov(gx, gy)) {
+        let vx = gx - fx, vy = gy - fy; const Lg = Math.hypot(vx, vy);
+        if (Lg > 10) { vx /= Lg; vy /= Lg; let bestT = null;
+          for (let t = Lg * 0.45; t <= Lg * 1.4; t += 0.5) if (cov(fx + vx * t, fy + vy * t) && (bestT == null || Math.abs(t - Lg) < Math.abs(bestT - Lg))) bestT = t;
+          if (TR.dbgHide) console.log('HIDE guess in view; nearest hidden place at', bestT && (bestT / Lg).toFixed(2), 'of the guessed length');
+          if (bestT != null) { gx = fx + vx * bestT; gy = fy + vy * bestT; } } }
+    }
+    return { x: gx, y: gy, how: 'hidden', far: { x: fx, y: fy } };
   };
   // A small picture of each detection: what changed (blue), the dart's line, where the tip was put
   Vision.prototype.snapshot = function (px, tip, fin, d) {
