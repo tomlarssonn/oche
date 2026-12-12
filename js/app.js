@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.33';
+  const VERSION = '0.10.35';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

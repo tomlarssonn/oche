@@ -1073,6 +1073,7 @@
           } } catch (e) { /* keep */ } }
         [x, y] = stdBull(x, y, this.bullR());
         const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.darkRule ? 'dark' : fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
+        this._lastFin = { x: fin.x, y: fin.y, far: fin.axisFar || tip.far };
         if (again) return d;   // a second look: score only, no measuring sticks or extra snapshots
         // remember darts seen whole (tip seen, flights seen) as measuring sticks for hidden ones
         const farA = fin.axisFar || tip.far;
@@ -1105,10 +1106,16 @@
         // the same dart, and nothing else stuck to it (a hand, the next dart)
         if (DBG) console.log(' blob', p.px.length, best && best.length, bo);
         if (!best || bo < p.px.length * 0.6 || best.length > p.px.length * 1.8) continue;
-        if (p.sharp && p.d.img && nearWire(p.d.x, p.d.y) < 5) { try { this.sharpCrops(p); } catch (e) { /* only for checking */ } }
+        let shp = null;
+        if (p.sharp && p.d.img && nearWire(p.d.x, p.d.y) < 5) { try { shp = this.sharpCrops(p); } catch (e) { /* only for checking */ } }
         this.ref = p.ref; this.recRef = p.ref; this.prevTurn = p.prevTurn; this.cur = F;
         const d = this.scoreBlob(F, best, p.thr, minPx, maxPx, W, H, true);
         if (!d) continue;
+        // the sharp look: in the full-size crops, which side of the nearby wire is the tip on?
+        if (shp && p.fin && p.fin.far && !(this.trace || {}).noSharp && (d.how === 'traced' || d.how === 'seen' || d.how === 'point')) { try {
+          const s2 = this.sharpLook(shp, p.fin, p.fin.far, d.x, d.y);
+          if (s2 && s2.moved) { const sc = O.scoreAt(s2.x, s2.y); Object.assign(d, sc, { x: s2.x, y: s2.y, wire: 'sharp' }); }
+        } catch (e) { /* keep */ } }
         d.vid = p.vid; p.d.checked = true;
         if (DBG) console.log(' rescored', O.label(p.d), '->', O.label(d), d.how);
         if (d.seg !== p.d.seg || d.mult !== p.d.mult) {
@@ -1149,7 +1156,7 @@
         if (this._lastRec) { this._lastRec.vid = d.vid; this._lastRec = null; }
         darts.push(d);
         // keep what's needed to look at this dart again in a moment, in a sharper picture (it may still have been wobbling)
-        pend.push({ vid: d.vid, d, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900, sharp: this.wantSharp ? null : this.sharp });
+        pend.push({ vid: d.vid, d, fin: this._lastFin, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900, sharp: this.wantSharp ? null : this.sharp });
       }
       this.ref = F.slice(); this.pending = pend; this.wantSharp = true;   // the board with this dart in: the 'before' picture for the next one
       this.last = { darts, at: Date.now() };
@@ -1185,6 +1192,109 @@
     c.getContext('2d', { willReadFrequently: true }).drawImage(this.video, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
     this.sharp = { c, x0, y0, S, vw, vh, shake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, at: Date.now() };
   };
+  // The sharp second look: decide which side of a nearby wire the tip is on, in the full-size crops.
+  // sh = the saved crops (record.sharp), fin/far = the tip and the dart's far end (stabilised ROI px), (bx, by) = the score's
+  // board point. Where the dart visibly ends (E) is measured in the sharp picture, and the real wire found there as a bright
+  // line. E clearly on one side: that side. E right at the wire with dark board beyond and light on the other side: a dark
+  // point doesn't show over black, so it went on into the dark field. Returns { x, y, side info } or null (no clear answer).
+  Vision.prototype.sharpLook = function (sh, fin, far, bx, by) {
+    const g = this.geo, TR = this.trace || {}; if (!sh || !g || !fin || !far) return null;
+    const sz = sh.sz, n = sz * sz, S = sh.S, dec = (b) => typeof b === 'string' ? (typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(b, 'base64')) : Uint8Array.from(atob(b), ch => ch.charCodeAt(0))) : b;
+    const R = dec(sh.ref), C = dec(sh.cur);
+    const Y = (A) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = (A[i] + 2 * A[n + i] + A[2 * n + i]) / 4; return o; };
+    const RP = [R.subarray(0, n), R.subarray(n, 2 * n), R.subarray(2 * n, 3 * n)];
+    const YR = Y(R), at = (A, x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= sz - 1 || y0 >= sz - 1) return null;
+      const ax = x - x0, ay = y - y0, i = y0 * sz + x0; return (A[i] * (1 - ax) + A[i + 1] * ax) * (1 - ay) + (A[i + sz] * (1 - ax) + A[i + sz + 1] * ax) * ay; };
+    // change at a pixel: any colour plane differs from all of the reference's 3x3 neighbourhood
+    const chg = (x, y) => { const u = Math.round(x), v = Math.round(y); if (u < 1 || v < 1 || u >= sz - 1 || v >= sz - 1) return 0; let best = 0;
+      for (let k = 0; k < 3; k++) { let mn = 255, mx = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = R[k * n + (v + j) * sz + u + i]; if (q < mn) mn = q; if (q > mx) mx = q; }
+        const f = C[k * n + v * sz + u]; best = Math.max(best, f > mx ? f - mx : f < mn ? mn - f : 0); } return best; };
+    // board mm -> sharp crop px: the calibration's picture position, moved by the shake at that moment, at full size
+    const ox = g.roi.x, oy = g.roi.y, bF = O.apply(g.Hib, fin.x + ox, fin.y + oy), shk = sh.curShake || { dx: 0, dy: 0 };
+    const map = (x, y) => { const p = O.apply(g.Hbi, x, y); return [(p[0] + shk.dx) * S - sh.x, (p[1] + shk.dy) * S - sh.y]; };
+    const m1 = map(bF[0] + 1, bF[1]), m0 = map(bF[0], bF[1]), pxS = Math.hypot(m1[0] - m0[0], m1[1] - m0[1]);   // sharp px per mm (about)
+    let ux = fin.x - far.x, uy = fin.y - far.y; const ul = Math.hypot(ux, uy); if (!ul || pxS < 1.2) return null; ux /= ul; uy /= ul;
+    const T = TR.sharpT || 14, step = 0.5, gapPx = 1.2 * pxS; let E = null, lastHit = null;
+    // the dart's centre line in the sharp picture: the middle of the changed band across the dart at a few places
+    // behind the tip, a line through those middles (as for the barrel in the normal picture)
+    let o0x = sh.tip[0], o0y = sh.tip[1];
+    if (!TR.noSharpAxis) { const mids = [];
+      for (let t = -6 * pxS; t <= -1.5 * pxS; t += 0.75 * pxS) { const bx0 = sh.tip[0] + ux * t, by0 = sh.tip[1] + uy * t, run = [];
+        for (let o = -3 * pxS; o <= 3 * pxS; o += 0.5) run.push([o, chg(bx0 - uy * o, by0 + ux * o) >= T]);
+        // the changed run nearest the line
+        let best = null; for (let i = 0; i < run.length; i++) if (run[i][1]) { let j = i; while (j + 1 < run.length && run[j + 1][1]) j++;
+          const m = (run[i][0] + run[j][0]) / 2, wdt = run[j][0] - run[i][0]; if (i > 0 && j < run.length - 1 && wdt >= 1 && (!best || Math.abs(m) < Math.abs(best.m))) best = { m, t }; i = j; }
+        if (best) mids.push([bx0 - uy * best.m, by0 + ux * best.m]); }
+      if (mids.length >= 3) { // least-squares line through the middles
+        const mx = mids.reduce((a, p) => a + p[0], 0) / mids.length, my = mids.reduce((a, p) => a + p[1], 0) / mids.length;
+        let sxx = 0, sxy = 0, syy = 0; for (const [x, y] of mids) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; }
+        const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let vx = Math.cos(th), vy = Math.sin(th); if (vx * ux + vy * uy < 0) { vx = -vx; vy = -vy; }
+        if (vx * ux + vy * uy > Math.cos(12 * Math.PI / 180)) { const k = (sh.tip[0] - mx) * vx + (sh.tip[1] - my) * vy; o0x = mx + vx * k; o0y = my + vy * k; ux = vx; uy = vy; } } }
+    // E: walk along the dart's line through the tip; the last place with change before 1.2 mm of none
+    for (let t = -4 * pxS; t <= 6 * pxS; t += step) {
+      let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(o0x + ux * t - uy * o, o0y + uy * t + ux * o));
+      if (c >= T) lastHit = t; else if (lastHit != null && t - lastHit > gapPx) break;
+    }
+    if (lastHit == null) return null;
+    E = [o0x + ux * lastHit, o0y + uy * lastHit];
+    const bE = (() => { // E back on the board (inverse of map, by two Newton-free steps using the local scale)
+      let b = [bF[0], bF[1]]; for (let k = 0; k < 3; k++) { const q = map(b[0], b[1]), qx = map(b[0] + 0.5, b[1]), qy = map(b[0], b[1] + 0.5);
+        const a11 = (qx[0] - q[0]) * 2, a21 = (qx[1] - q[1]) * 2, a12 = (qy[0] - q[0]) * 2, a22 = (qy[1] - q[1]) * 2, det = a11 * a22 - a12 * a21; if (!det) break;
+        const ex = E[0] - q[0], ey = E[1] - q[1]; b = [b[0] + (a22 * ex - a12 * ey) / det, b[1] + (-a21 * ex + a11 * ey) / det]; } return b; })();
+    // wires near E: rings and segment wires within 3 mm
+    const r = Math.hypot(bE[0], bE[1]), ang = Math.atan2(bE[1], bE[0]), cands = [];
+    const br = this.bullR(), rings = br ? [br[0], br[1]].concat(RINGS.slice(2)) : RINGS;
+    for (const q of rings) if (Math.abs(r - q) < (TR.sharpCand || 4)) cands.push({ type: 'ring', R: q, d: Math.abs(r - q) });
+    if (r > 15.9 && r < 170) { const k = Math.round((ang * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180, dd = Math.abs(r * Math.sin(ang - tb)); if (dd < (TR.sharpCand || 4)) cands.push({ type: 'rad', t: tb, d: dd }); }
+    const out = { E: bE, endMm: lastHit / pxS, wires: [] }; if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
+    let X = bx, Y0 = by;
+    for (const c of cands.sort((p, q) => p.d - q.d)) {
+      // the wire through the point of the wire nearest E, direction across ('+' = outwards / anticlockwise normal)
+      let here, nrm, along;
+      if (c.type === 'ring') { nrm = [Math.cos(ang), Math.sin(ang)]; here = [c.R * nrm[0], c.R * nrm[1]]; along = [-nrm[1], nrm[0]]; }
+      else { along = [Math.cos(c.t), Math.sin(c.t)]; nrm = [-along[1], along[0]]; const L = bE[0] * along[0] + bE[1] * along[1]; here = [L * along[0], L * along[1]]; }
+      const h0 = map(here[0], here[1]), h1 = map(here[0] + nrm[0], here[1] + nrm[1]); let nx = h1[0] - h0[0], ny = h1[1] - h0[1]; const nl = Math.hypot(nx, ny); nx /= nl; ny /= nl;
+      // the real wire: a bright thin line in the board before the dart, searched across at points along the wire
+      const found = [], wpx = 0.9 * pxS, win = 2.5 * pxS;
+      const SPAN = TR.sharpSpan || 3;
+      for (let s = -SPAN; s <= SPAN + 0.001; s += 0.5) {
+        let px, py; if (c.type === 'ring') { const a2 = ang + s / c.R; [px, py] = map(c.R * Math.cos(a2), c.R * Math.sin(a2)); } else [px, py] = map(here[0] + along[0] * s, here[1] + along[1] * s);
+        let best = 12, bo = null;
+        for (let o = -win; o <= win; o += 0.5) { const m = at(YR, px + nx * o, py + ny * o), l = at(YR, px + nx * (o - wpx), py + ny * (o - wpx)), rr = at(YR, px + nx * (o + wpx), py + ny * (o + wpx));
+          if (m == null || l == null || rr == null) continue; const v = m - Math.max(l, rr); if (v > best) { best = v; bo = o; } }
+        // the middle of the wire, not one of its edges: the bright line's middle, or (a dark or worn wire) the middle of
+        // the band where the colour changes from one field to the other, measured across a full wire width
+        if (bo != null && !TR.noSharpMid) { const v0 = best; let lo = bo, hi = bo;
+          const bl = o => { const m = at(YR, px + nx * o, py + ny * o), l = at(YR, px + nx * (o - wpx), py + ny * (o - wpx)), rr = at(YR, px + nx * (o + wpx), py + ny * (o + wpx)); return m == null || l == null || rr == null ? -1 : m - Math.max(l, rr); };
+          while (lo - 0.25 > -win && bl(lo - 0.25) >= 0.8 * v0) lo -= 0.25; while (hi + 0.25 < win && bl(hi + 0.25) >= 0.8 * v0) hi += 0.25; bo = (lo + hi) / 2; }
+        if (bo == null && !TR.noSharpEdge) {
+          const hS = TR.noSharpMid ? 1 : Math.max(1, 0.8 * pxS), G = [];
+          for (let o = -win + hS; o <= win - hS + 0.001; o += 0.25) { let gsum = 0, okk = true;
+            for (let k = 0; k < 3; k++) { const a1 = at(RP[k], px + nx * (o + hS), py + ny * (o + hS)), a0 = at(RP[k], px + nx * (o - hS), py + ny * (o - hS)); if (a1 == null || a0 == null) { okk = false; break; } gsum += Math.abs(a1 - a0); }
+            G.push([o, okk ? gsum : -1]); }
+          let gi = -1, gb = 40; G.forEach(([o, v], i) => { if (v > gb) { gb = v; gi = i; } });
+          if (gi >= 0) { let i0 = gi, i1 = gi; while (i0 > 0 && G[i0 - 1][1] >= 0.9 * gb) i0--; while (i1 < G.length - 1 && G[i1 + 1][1] >= 0.9 * gb) i1++;
+            bo = TR.noSharpMid ? G[gi][0] : (G[i0][0] + G[i1][0]) / 2; } }
+        if (bo != null && Math.abs(bo) < win - 0.6) found.push(bo);
+      }
+      if (TR.dbgSharp) console.log('SH wire', c.type, c.R || c.t, 'found', found.map(v => (v / pxS).toFixed(1)).join(' '));
+      if (found.length < (TR.sharpMin || 5)) continue;
+      const srt = found.slice().sort((p, q) => p - q), delta = srt[srt.length >> 1], agree = found.filter(v => Math.abs(v - delta) <= 0.5 * pxS).length;
+      if (agree < Math.max(TR.sharpMin || 5, found.length * (TR.sharpAgree || 0.5))) continue;
+      const w0 = [h0[0] + nx * delta, h0[1] + ny * delta], dE = ((E[0] - w0[0]) * nx + (E[1] - w0[1]) * ny) / pxS;   // mm, + = '+' side
+      const lo = TR.sharpLum || 2.2, lum = sd => at(YR, w0[0] + nx * sd * lo * pxS, w0[1] + ny * sd * lo * pxS), lp = lum(1), lm = lum(-1);
+      let side = 0; const near = TR.sharpNear || 0.6;
+      if (dE >= near) side = 1; else if (dE <= -near) side = -1;
+      else if (lp != null && lm != null) { if (lp < 60 && lm > 1.8 * lp) side = 1; else if (lm < 60 && lp > 1.8 * lm) side = -1; }
+      const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
+      out.wires.push({ w0: w0.map(v => +v.toFixed(1)), n: [nx, ny].map(v => +v.toFixed(3)), Epx: E.map(v => +v.toFixed(1)), type: c.type, dE: +dE.toFixed(2), lp: lp && Math.round(lp), lm: lm && Math.round(lm), side, cur });
+      if (!side || side === cur) continue;
+      if (c.type === 'ring') { const rr = c.R + side * 0.5, a2 = Math.atan2(Y0, X); X = rr * Math.cos(a2); Y0 = rr * Math.sin(a2); }
+      else { const L = X * along[0] + Y0 * along[1]; X = L * along[0] + nrm[0] * side * 0.5; Y0 = L * along[1] + nrm[1] * side * 0.5; }
+      out.moved = true;
+    }
+    out.x = X; out.y = Y0; return out;
+  };
   Vision.prototype.sharpCrops = function (p) {
     const sh = p.sharp, vw = this.video.videoWidth, g = this.geo; if (!sh || vw !== sh.vw || !this.lastFp) return;
     const S = sh.S, ix = p.d.img.x * this.W - g.roi.x, iy = p.d.img.y * this.H - g.roi.y;   // the tip, stabilised ROI px
@@ -1203,6 +1313,7 @@
     const out = { vw, vh: this.video.videoHeight, S, pxmm, x: cx, y: cy, sz, tip: [fx * S - cx, fy * S - cy],
       refShake: sh.shake, curShake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, refAge: Date.now() - sh.at, ref: b64r(rgb(ref)), cur: b64r(rgb(cur)) };
     if (rec) rec.sharp = out; else this.lastSharp = out;
+    return out;
   };
   // Does the dart go on past the wire? Changes in the first few pixels beyond the crossing (x1,y1), along the line
   // from (x0,y0), within a dart's width either side.
@@ -1442,6 +1553,12 @@
         if (lf != null && ln != null && lf < light * 0.45 && ln > light * 0.6) {
           // only ever keeps a tip on the dark side; moving one into the dark on this alone scored worse (tested)
           if (far === sideCal) return { flip: false, draw, edge: true };
+          if (Math.abs(sReal) <= ((this.trace || {}).edgeFlipMm || 0) * pxmm) {
+            let nx, ny;
+            if (c.type === 'rad') { const along = X * Math.cos(c.t) + Y * Math.sin(c.t); nx = along * Math.cos(c.t) + nrm[0] * far * 0.5; ny = along * Math.sin(c.t) + nrm[1] * far * 0.5; }
+            else { const rr = c.R + far * 0.5; nx = rr * Math.cos(a); ny = rr * Math.sin(a); }
+            return { flip: true, x: nx, y: ny, draw, edge: true };
+          }
         }
       }
     }
@@ -1451,7 +1568,12 @@
     if (this._wc && this._wc.F && !(this.trace || {}).noWireEv) {
       const s0 = this._wc.seen, t0 = (fx - m0[0]) * ux + (fy - m0[1]) * uy, cx = m0[0] + ux * t0, cy = m0[1] + uy * t0;
       const back = [cx - px0 * sReal, cy - py0 * sReal];   // the side the dart comes from
-      if (s0 && Math.hypot(s0.x - cx, s0.y - cy) > 0.5 && !this.beyondWire(this._wc.F, s0.x, s0.y, cx, cy)) return { flip: false, draw, held: true };
+      // the dart was seen ending on the tip's own side of the real wire: no crossing to prove (only the calibration's
+      // line was on the wrong side of it)
+      const sS0 = s0 ? (s0.x - m0[0]) * px0 + (s0.y - m0[1]) * py0 : 0;
+      const seenThere = s0 && !(this.trace || {}).noSeenSide && Math.sign(sS0) === tipSide && Math.abs(sS0) >= 0.35;
+      if ((this.trace || {}).dbgWS) console.log('GUARD sS0', sS0.toFixed(2), 'tipSide', tipSide, 'seenThere', !!seenThere);
+      if (!seenThere && s0 && Math.hypot(s0.x - cx, s0.y - cy) > 0.5 && !this.beyondWire(this._wc.F, s0.x, s0.y, cx, cy)) return { flip: false, draw, held: true };
       if (!s0 && !this.beyondWire(this._wc.F, back[0], back[1], cx, cy)) return { flip: false, draw, held: true };
     }
     // the picture says the other side: put the tip just across the wire, keeping it as close as possible
