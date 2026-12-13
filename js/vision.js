@@ -1244,8 +1244,8 @@
     // The walk goes on past the first look's tip as long as the dart does: a barrel over black shows only in bands
     // (its dark parts are as dark as the board), so over a dark field a gap of several mm is still the same dart.
     const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (TR.sharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
-    let lightRun = 0, allDark = true;
-    for (let t = -(TR.sharpBack || 4) * pxS; t <= reach; t += step) {
+    const walk = (back) => { let lightRun = 0, allDark = true; lastHit = null;
+    for (let t = -back * pxS; t <= reach; t += step) {
       if (o0x + ux * t < 1 || o0y + uy * t < 1 || o0x + ux * t > sz - 2 || o0y + uy * t > sz - 2) break;
       const ax = o0x + ux * t, ay = o0y + uy * t;
       let c = 0; for (const o of [-1.5, -0.75, 0, 0.75, 1.5]) c = Math.max(c, chg(ax - uy * o, ay + ux * o));
@@ -1270,6 +1270,11 @@
       { if (TR.sharpLight && yr != null && yr >= 90 && c < Ts && dk < 15) lightRun += step; else lightRun = 0;
         if (lastHit != null && (t - lastHit > (allDark && TR.sharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
     }
+    };
+    walk(TR.sharpBack || 4);
+    // nothing of the dart on that stretch: the first look ran well past the point (e.g. a point it lengthened over
+    // black). Look further back.
+    if (lastHit == null && !TR.noSharpRetry) walk(TR.sharpBack2 || 12);
     // The point as you'd see it: a thin dark line running on from the barrel, darker than the board just beside it,
     // which the board before didn't have there. Its end is the tip. Followed from a little behind the first look's tip
     // up to a short way past it; small breaks (a wire under the point) are bridged.
@@ -1306,7 +1311,12 @@
     if (r > 15.9 && r < 170) { const k = Math.round((ang * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180, dd = Math.abs(r * Math.sin(ang - tb)); if (dd < (TR.sharpCand || 4)) cands.push({ type: 'rad', t: tb, d: dd }); }
     const out = { E: bE, Epx: E, endMm: lastHit / pxS, wires: [] };
     // the dart clearly goes on (or stops) somewhere else than the first look's tip: score from where it really ends
-    let X = bx, Y0 = by; if (TR.sharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
+    let X = bx, Y0 = by; if (TR.sharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; }
+    // The point's end clearly seen well behind where the first look put the tip (it ran on over black): the end is the
+    // tip, so start from there; the wire checks below still settle the side of any wire right next to it.
+    if (!TR.noClearBack && lastHit < -2 * pxS) { const qx = E[0] - ux * 0.4 * pxS, qy = E[1] - uy * 0.4 * pxS, px2 = E[0] + ux * 0.6 * pxS, py2 = E[1] + uy * 0.6 * pxS;
+      const yr1 = at(YR, qx, qy), yc1 = at(YC, qx, qy), yr2 = at(YR, px2, py2), yc2 = at(YC, px2, py2);
+      if (yr1 != null && yc1 != null && yr2 != null && yc2 != null && yr1 > 90 && yr1 - yc1 >= 35 && Math.abs(yr2 - yc2) < 20) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.back = true; } } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
     for (const c of cands.sort((p, q) => p.d - q.d)) {
       // the wire through the point of the wire nearest E, direction across ('+' = outwards / anticlockwise normal)
       let here, nrm, along;
