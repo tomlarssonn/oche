@@ -1037,6 +1037,10 @@
           if (piece) { px = px.concat(piece); const c2 = px.reduce((a, p) => { a.x += p % g.roi.w; a.y += Math.floor(p / g.roi.w); return a; }, { x: 0, y: 0 });
             const [b2x, b2y] = O.apply(g.Hib, c2.x / px.length + g.roi.x, c2.y / px.length + g.roi.y); const nd2 = normalDir(g.Hbi, b2x, b2y, g.f, this.W / 2, this.H / 2) || nd;
             tip = tipOf(px, g.roi.w, nd2); } } } catch (e) { /* guess as before */ } }
+        // The dart seen to stop where a dart already in crosses its line: follow the line past it. If more of this dart
+        // comes out again on the same line (barrel and point beyond the earlier dart's flight), join it.
+        if (!(this.trace || {}).noLinePast && this._bin && tip.far) { try { const piece = this.linePast(px, tip, F);
+          if (piece) { px = px.concat(piece); tip = tipOf(px, g.roi.w, nd); tip.joinedPast = piece.length; } } catch (e) { /* as before */ } }
         const fin = this.refineTip(F, tip, nd, thr, W, H, px);
         const ix = fin.x + g.roi.x, iy = fin.y + g.roi.y;
         let [x, y] = O.apply(g.Hib, ix, iy);
@@ -1211,6 +1215,7 @@
     const R = dec(sh.ref), C = dec(sh.cur);
     const Y = (A) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = (A[i] + 2 * A[n + i] + A[2 * n + i]) / 4; return o; };
     const RP = [R.subarray(0, n), R.subarray(n, 2 * n), R.subarray(2 * n, 3 * n)], CP = [C.subarray(0, n), C.subarray(n, 2 * n), C.subarray(2 * n, 3 * n)];
+    const ratio = (PL, i) => { const a = PL[0][i], b = PL[1][i], c3 = PL[2][i], mx = Math.max(a, b, c3); return mx ? (mx - Math.min(a, b, c3)) / mx : 0; };
     const YR = Y(R), YC = Y(C), at = (A, x, y) => { const x0 = Math.floor(x), y0 = Math.floor(y); if (x0 < 0 || y0 < 0 || x0 >= sz - 1 || y0 >= sz - 1) return null;
       const ax = x - x0, ay = y - y0, i = y0 * sz + x0; return (A[i] * (1 - ax) + A[i + 1] * ax) * (1 - ay) + (A[i + sz] * (1 - ax) + A[i + sz + 1] * ax) * ay; };
     // change at a pixel: any colour plane differs from all of the reference's 3x3 neighbourhood
@@ -1249,7 +1254,10 @@
         if (!TR.noPca) for (let it = 0; it < 3; it++) { let n0 = 0, mx = 0, my = 0; const P = [];
           for (let y = 1; y < sz - 1; y++) for (let x = 1; x < sz - 1; x++) { const dx = x - ax, dy = y - ay, along = dx * vx + dy * vy, across = Math.abs(-dx * vy + dy * vx);
             if (along > 1 * pxS || along < -(TR.pcaBack || 30) * pxS || across > (it ? 5 : 8) * pxS) continue;
-            const i = y * sz + x; if (Math.abs(YC[i] - YR[i]) < (TR.pcaD || 22)) continue; P.push([x, y]); mx += x; my += y; n0++; }
+            const i = y * sz + x; if (Math.abs(YC[i] - YR[i]) < (TR.pcaD || 22)) continue;
+            // a shadow only darkens the field and keeps its colour: not the dart, leave it out
+            if (TR.pcaNoShadows && YC[i] < YR[i] && YR[i] >= 60) { const rr = ratio(RP, i), rc = ratio(CP, i); if (rr >= 0.12 && rc >= 0.7 * rr) continue; }
+            P.push([x, y]); mx += x; my += y; n0++; }
           if (n0 < 30) break; mx /= n0; my /= n0; let sxx = 0, sxy = 0, syy = 0; for (const [x, y] of P) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; }
           const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let nvx = Math.cos(th), nvy = Math.sin(th); if (nvx * ux + nvy * uy < 0) { nvx = -nvx; nvy = -nvy; }
           if (nvx * ux + nvy * uy < Math.cos((TR.pcaTurn || 25) * Math.PI / 180)) break;
@@ -1556,6 +1564,19 @@
       else { const L = X * along[0] + Y0 * along[1]; X = L * along[0] + nrm[0] * side * 0.5; Y0 = L * along[1] + nrm[1] * side * 0.5; }
       out.moved = true;
     }
+    // The coloured fields (double, treble): a grey or dark point on red or green stands out. If the score puts the tip
+    // in a coloured ring but nothing of the dart shows on the colour where it ends (a shadow keeps the colour, only
+    // darker), the tip is not in it: it goes to the side of the ring nearest where the dart ends.
+    if (TR.colourField) { const sc = O.scoreAt(X, Y0), band = sc.mult === 3 ? [99, 107] : sc.mult === 2 && sc.seg !== 25 ? [162, 170] : null;
+      if (band) { let col = 0, onCol = 0; const rad = (TR.cfR || 3) * pxS;
+        for (let y = Math.max(1, Math.floor(E[1] - rad)); y <= Math.min(sz - 2, Math.ceil(E[1] + rad)); y++) for (let x = Math.max(1, Math.floor(E[0] - rad)); x <= Math.min(sz - 2, Math.ceil(E[0] + rad)); x++) {
+          if ((x - E[0]) ** 2 + (y - E[1]) ** 2 > rad * rad) continue; const i = y * sz + x, rr = ratio(RP, i); if (rr < (TR.cfSat || 0.35) || YR[i] < 60) continue; col++;
+          // a shadow keeps the colour in proportion to its brightness; the dart is grey: much less colour than that
+          const chr = (PL) => Math.max(PL[0][i], PL[1][i], PL[2][i]) - Math.min(PL[0][i], PL[1][i], PL[2][i]);
+          const expect = chr(RP) * Math.min(1, YC[i] / Math.max(1, YR[i])); if (YR[i] - YC[i] >= (TR.cfDrop || 20) && chr(CP) < (TR.cfGrey || 0.5) * expect) onCol++; }
+        out.colour = { col, onCol };
+        if (col >= (TR.cfMinCol || 12) && onCol <= (TR.cfMax || 2)) { const re = Math.hypot(bE[0], bE[1]), a2 = Math.atan2(Y0, X);
+          const rr2 = Math.abs(re - band[0]) <= Math.abs(re - band[1]) ? band[0] - 0.5 : band[1] + 0.5; X = rr2 * Math.cos(a2); Y0 = rr2 * Math.sin(a2); out.moved = true; out.colour.out = true; } } }
     out.x = X; out.y = Y0; return out;
   };
   Vision.prototype.sharpCrops = function (p) {
@@ -1998,12 +2019,16 @@
   // Hidden behind an earlier dart? Then place the tip with the length of the nearest dart we saw whole.
   Vision.prototype.behindTip = function (tip) {
     const g = this.geo, prev = this.prevTurn, refs = this.refDarts || [];
-    if (!g || !prev || !refs.length || !tip.far) return null;
+    if ((this.trace || {}).dbgBehind) console.log('BT', !!g, !!prev, refs.length, !!tip.far);
+    if (!g || !refs.length || !tip.far || (!prev && !(this.trace || {}).lenGate)) return null;
     const w = g.roi.w, h = g.roi.h, s0 = tip.raw || tip;
     let dx = s0.x - tip.far.x, dy = s0.y - tip.far.y; const vis = Math.hypot(dx, dy); if (vis < 10) return null; dx /= vis; dy /= vis;
-    const cov = (t) => { const x = Math.round(s0.x + dx * t), y = Math.round(s0.y + dy * t); return x >= 0 && y >= 0 && x < w && y < h && prev[y * w + x]; };
+    const cov = (t) => { const x = Math.round(s0.x + dx * t), y = Math.round(s0.y + dy * t); return !!prev && x >= 0 && y >= 0 && x < w && y < h && prev[y * w + x]; };
     let hit = 0; for (let t = 2; t <= 12; t++) if (cov(t)) hit++;
-    if (hit < 5) return null;                                   // the line doesn't go into an earlier dart
+    const TRb = this.trace || {};
+    // The earlier darts' outline can miss a white flight on a light field. A dart seen far shorter than the darts seen
+    // whole nearby still ends behind something: go on along its own line by the missing length.
+    if (hit < 5 && !TRb.lenGate) return null;                   // the line doesn't go into an earlier dart
     let tOcc = 2, gap = 0; for (let t = 2; t <= 200; t++) { if (cov(t)) { tOcc = t; gap = 0; } else if (++gap > 3) break; }
     // nearest dart seen whole, and the scale difference between the two spots
     const ox = g.roi.x, oy = g.roi.y, bAt = (x, y) => O.apply(g.Hib, x + ox, y + oy);
@@ -2012,6 +2037,10 @@
     for (const r of refs) { const d = Math.hypot(r.b[0] - here[0], r.b[1] - here[1]); if (!best || d < best.d) best = { r, d }; }
     if (!best || best.d > 120) return null;
     const L = best.r.len * scale(here) / scale(best.r.b);
+    if ((this.trace || {}).dbgBehind) console.log('BT2 vis', vis.toFixed(0), 'L', L.toFixed(0), 'hit', hit, 'd', best.d.toFixed(0));
+    if (hit < 5) { if (vis >= (TRb.lenGateK || 0.6) * L) return null;   // seen nearly whole: it ends where it's seen
+      // the stretch it would go on into must not be plain board: something there now that the board didn't have
+      return { x: s0.x + dx * (L - vis), y: s0.y + dy * (L - vis), how: 'behind', refLen: L, byLen: true }; }
     let t = L - vis; if (t < 0) t = 0; t = Math.min(t, tOcc + 3);   // it has to stay where the earlier dart covers it
     return { x: s0.x + dx * t, y: s0.y + dy * t, how: 'behind', refLen: L };
   };
@@ -2259,6 +2288,36 @@
   // More of a dart whose flights alone were found: changed pixels in a narrow cone from the flights towards where its tip
   // must be (up to a bit past the guessed tip), not part of the flights or of this turn's earlier darts. The largest piece
   // there that lies along that line is the rest of the dart.
+  Vision.prototype.linePast = function (blob, tip, F) {
+    const g = this.geo, bin = this._bin, TR = this.trace || {}; if (!g || !bin || !tip.far) return null;
+    const w = g.roi.w, hh = g.roi.h, s0 = tip.raw || tip, fx = tip.far.x, fy = tip.far.y; let vx = s0.x - fx, vy = s0.y - fy; const vis = Math.hypot(vx, vy); if (vis < 25) return null; vx /= vis; vy /= vis;
+    const mine = new Uint8Array(w * hh); for (const p of blob) mine[p] = 1;
+    const pv = this.prevTurn, M = new Uint8Array(w * hh), tEnd = vis * (TR.lpReach || 1.7);
+    const ex = fx + vx * tEnd, ey = fy + vy * tEnd, pad = 8;
+    const x0 = Math.max(0, Math.floor(Math.min(s0.x, ex) - pad)), x1 = Math.min(w - 1, Math.ceil(Math.max(s0.x, ex) + pad));
+    const y0 = Math.max(0, Math.floor(Math.min(s0.y, ey) - pad)), y1 = Math.min(hh - 1, Math.ceil(Math.max(s0.y, ey) + pad));
+    let cnt = 0;
+    const Rf = this.ref, lt = TR.lpThr || 22;   // the barrel over black differs from it only a little: a lower bar, on the line only
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (mine[i] || (pv && pv[i])) continue;
+      if (!bin[i] && !(F && Rf && Math.abs(F[i] - Rf[i]) >= lt)) continue;
+      const t = (x - fx) * vx + (y - fy) * vy, sd = Math.abs((x - fx) * vy - (y - fy) * vx);
+      if (t > vis + 2 && t < tEnd && sd <= (TR.lpSd || 4)) { M[i] = 1; cnt++; } }
+    if (TR.dbgLinePast) console.log('LP0 cnt', cnt, 'vis', vis.toFixed(0), 'tEnd', tEnd.toFixed(0), 's0', s0.x.toFixed(0), s0.y.toFixed(0), 'far', fx.toFixed(0), fy.toFixed(0));
+    if (cnt < 6) return null;
+    let best = null;
+    for (const pc of blobs(M, w, hh, 6, g.mergePx)) {
+      let sx = 0, sy = 0, tmin = Infinity, tmax = -Infinity; for (const p of pc) { const x = p % w, y = (p - x) / w; sx += x; sy += y; const t = (x - fx) * vx + (y - fy) * vy; tmin = Math.min(tmin, t); tmax = Math.max(tmax, t); }
+      sx /= pc.length; sy /= pc.length; const sd = Math.abs((sx - fx) * vy - (sy - fy) * vx);
+      // a piece of the same dart: on the line, and long along it (not a blob beside it)
+      if (sd > (TR.lpSdC || 2.5) || tmax - tmin < (TR.lpLen || 6) || pc.length < 8) continue;
+      // and it starts not far past where the dart was last seen: the gap is the earlier dart in front
+      if (tmin - vis > (TR.lpGap || 0.45) * vis) continue;
+      if (!best || tmax > best.tmax) best = Object.assign(pc, { tmax });
+    }
+    this._lpPiece = best; this._lpLine = { fx, fy, vx, vy, vis };
+    if (TR.dbgLinePast) console.log('LP cnt', cnt, 'piece', best && best.length, 'vis', vis.toFixed(0));
+    return best;
+  };
   Vision.prototype.corridorPiece = function (blob, tip) {
     const g = this.geo, bin = this._bin, TR = this.trace || {}; if (!g || !bin) return null;
     this._corrProbe = true; let h; try { h = this.hiddenTip(blob, tip); } finally { this._corrProbe = false; } if (!h || !h.far) return null;
