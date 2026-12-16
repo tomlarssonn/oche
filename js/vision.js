@@ -1225,25 +1225,111 @@
     const T = TR.sharpT || 14, step = 0.5, gapPx = 1.2 * pxS; let E = null, lastHit = null;
     // the dart's centre line in the sharp picture: the middle of the changed band across the dart at a few places
     // behind the tip, a line through those middles (as for the barrel in the normal picture)
-    let o0x = sh.tip[0], o0y = sh.tip[1];
+    let o0x = sh.tip[0], o0y = sh.tip[1], ringsUsed = null;
     if (!TR.noSharpAxis) { const mids = [];
       for (let t = -6 * pxS; t <= -1.5 * pxS; t += 0.75 * pxS) { const bx0 = sh.tip[0] + ux * t, by0 = sh.tip[1] + uy * t, run = [];
-        for (let o = -3 * pxS; o <= 3 * pxS; o += 0.5) run.push([o, chg(bx0 - uy * o, by0 + ux * o) >= T]);
+        const OW = (TR.axWide ? 6 : 3) * pxS; for (let o = -OW; o <= OW; o += 0.5) { const qx = bx0 - uy * o, qy = by0 + ux * o; let on = chg(qx, qy) >= T;
+          if (!on && TR.axExact) { const r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); on = r0 != null && c0 != null && Math.abs(c0 - r0) >= (TR.axD || 18); }
+          run.push([o, on]); }
         // the changed run nearest the line
         let best = null; for (let i = 0; i < run.length; i++) if (run[i][1]) { let j = i; while (j + 1 < run.length && run[j + 1][1]) j++;
-          const m = (run[i][0] + run[j][0]) / 2, wdt = run[j][0] - run[i][0]; if (i > 0 && j < run.length - 1 && wdt >= 1 && (!best || Math.abs(m) < Math.abs(best.m))) best = { m, t }; i = j; }
+          const m = (run[i][0] + run[j][0]) / 2, wdt = run[j][0] - run[i][0]; if (i > 0 && j < run.length - 1 && wdt >= 1 && (!best || (TR.axWide ? wdt > best.w : Math.abs(m) < Math.abs(best.m)))) best = { m, t, w: wdt }; i = j; }
         if (best) mids.push([bx0 - uy * best.m, by0 + ux * best.m]); }
+      // the barrel's silver rings: they light up across the barrel's whole width, also over black, where the dark
+      // barrel itself hardly differs from the board. Their middle is the dart's middle.
+      // The barrel's silver rings have sharp edges: across the barrel at several places along it, the two edges of the
+      // rings (both sides of the barrel), the middle between them, and a line through those middles: the centre line,
+      // its angle and its place. Measured twice, the second time straight across the line from the first.
+      if (!TR.noAxRings) {
+        const silver = (x, y) => { let mx = 0, mn = 255, ok = true; for (let k = 0; k < 3; k++) { const q = at(CP[k], x, y); if (q == null) { ok = false; break; } mx = Math.max(mx, q); mn = Math.min(mn, q); }
+          if (!ok) return false; const c0 = at(YC, x, y), r0 = at(YR, x, y); return c0 >= (TR.ringC || 100) && mx - mn <= (TR.ringSat || 45) && Math.abs(c0 - r0) >= (TR.ringD2 || 25); };
+        let ax = sh.tip[0], ay = sh.tip[1], vx = ux, vy = uy, got = null, pca = null;
+        // The angle: the dart as a whole, every pixel that changed near the line and behind the tip, and the direction it
+        // is longest in (a barrel is long and narrow, so even with parts missing over black its length shows the angle).
+        if (!TR.noPca) for (let it = 0; it < 3; it++) { let n0 = 0, mx = 0, my = 0; const P = [];
+          for (let y = 1; y < sz - 1; y++) for (let x = 1; x < sz - 1; x++) { const dx = x - ax, dy = y - ay, along = dx * vx + dy * vy, across = Math.abs(-dx * vy + dy * vx);
+            if (along > 1 * pxS || along < -(TR.pcaBack || 30) * pxS || across > (it ? 5 : 8) * pxS) continue;
+            const i = y * sz + x; if (Math.abs(YC[i] - YR[i]) < (TR.pcaD || 22)) continue; P.push([x, y]); mx += x; my += y; n0++; }
+          if (n0 < 30) break; mx /= n0; my /= n0; let sxx = 0, sxy = 0, syy = 0; for (const [x, y] of P) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; }
+          const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let nvx = Math.cos(th), nvy = Math.sin(th); if (nvx * ux + nvy * uy < 0) { nvx = -nvx; nvy = -nvy; }
+          if (nvx * ux + nvy * uy < Math.cos((TR.pcaTurn || 25) * Math.PI / 180)) break;
+          const ev = (sxx + syy) / 2, dd = Math.hypot((sxx - syy) / 2, sxy), el = (ev + dd) / Math.max(1e-6, ev - dd);
+          if (el < (TR.pcaElong || 4)) break;
+          vx = nvx; vy = nvy; const k2 = (sh.tip[0] - mx) * vx + (sh.tip[1] - my) * vy; ax = mx + vx * k2; ay = my + vy * k2; pca = { n: n0, el: +el.toFixed(1) }; }
+        for (let pass = 0; pass < 2; pass++) { const rm = [], ed = []; let jxx = 0, jxy = 0, jyy = 0;
+          for (let tm = (TR.ringFrom || 26); tm >= (TR.ringTo || 3); tm -= 0.5) { const t = -tm * pxS, bx0 = ax + vx * t, by0 = ay + vy * t; let lo = null, hi = null, k = 0;
+            for (let o = -7 * pxS; o <= 7 * pxS; o += 0.5) { if (silver(bx0 - vy * o, by0 + vx * o)) { if (lo == null) lo = o; hi = o; k++; } }
+            if (k >= 3 && hi - lo >= 3 * pxS && hi - lo <= 9 * pxS) { rm.push([bx0 - vy * (lo + hi) / 2, by0 + vx * (lo + hi) / 2, tm]); ed.push([bx0 - vy * lo, by0 + vx * lo], [bx0 - vy * hi, by0 + vx * hi]);
+              // inside the barrel, the rings' stripes: light and dark bands across the barrel, so the brightness changes
+              // along the barrel. Their gradients, added up, point along the dart: its angle.
+              for (let o = lo + 1.5; o <= hi - 1.5; o += 0.5) { const x = bx0 - vy * o, y = by0 + vx * o, gx = (at(YC, x + 1, y) || 0) - (at(YC, x - 1, y) || 0), gy = (at(YC, x, y + 1) || 0) - (at(YC, x, y - 1) || 0); jxx += gx * gx; jxy += gx * gy; jyy += gy * gy; } } }
+          if (rm.length < 2) break;
+          const mx = rm.reduce((q, p) => q + p[0], 0) / rm.length, my = rm.reduce((q, p) => q + p[1], 0) / rm.length, span = Math.max(...rm.map(p => p[2])) - Math.min(...rm.map(p => p[2]));
+          let nvx = vx, nvy = vy;
+          const coh = (jxx + jyy) > 0 ? Math.hypot(jxx - jyy, 2 * jxy) / (jxx + jyy) : 0;
+          if (TR.stripes && coh >= (TR.stripeCoh || 0.3)) { const th = 0.5 * Math.atan2(2 * jxy, jxx - jyy); nvx = Math.cos(th); nvy = Math.sin(th); if (nvx * ux + nvy * uy < 0) { nvx = -nvx; nvy = -nvy; }
+            if (nvx * ux + nvy * uy < Math.cos((TR.ringTurn || 25) * Math.PI / 180)) { nvx = vx; nvy = vy; } }
+          else if (!pca && span >= (TR.ringSpan || 3)) { let sxx = 0, sxy = 0, syy = 0; for (const [x, y] of rm) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; }
+            const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); nvx = Math.cos(th); nvy = Math.sin(th); if (nvx * ux + nvy * uy < 0) { nvx = -nvx; nvy = -nvy; }
+            if (nvx * ux + nvy * uy < Math.cos((TR.ringTurn || 20) * Math.PI / 180)) { nvx = vx; nvy = vy; } }
+          const k2 = (sh.tip[0] - mx) * nvx + (sh.tip[1] - my) * nvy; ax = mx + nvx * k2; ay = my + nvy * k2; vx = nvx; vy = nvy; got = { rm, ed, span, coh: +coh.toFixed(2), pca }; }
+        if (!got && pca) got = { rm: [], ed: [], pca, only: true };
+        if (got) { const off = (ax - sh.tip[0]) * -uy + (ay - sh.tip[1]) * ux;
+          if (Math.abs(off) <= (TR.ringMaxOff || 6) * pxS) { o0x = ax; o0y = ay; ux = vx; uy = vy; mids.length = 0; ringsUsed = got; } } }
+      if (TR.dbgAxis) this._mids = mids.slice();
       if (mids.length >= 3) { // least-squares line through the middles
         const mx = mids.reduce((a, p) => a + p[0], 0) / mids.length, my = mids.reduce((a, p) => a + p[1], 0) / mids.length;
         let sxx = 0, sxy = 0, syy = 0; for (const [x, y] of mids) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; }
         const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let vx = Math.cos(th), vy = Math.sin(th); if (vx * ux + vy * uy < 0) { vx = -vx; vy = -vy; }
         if (vx * ux + vy * uy > Math.cos(12 * Math.PI / 180)) { const k = (sh.tip[0] - mx) * vx + (sh.tip[1] - my) * vy; o0x = mx + vx * k; o0y = my + vy * k; ux = vx; uy = vy; } } }
+    // The centre line as you'd draw it: across the barrel at several places, its two edges (where the dart starts and
+    // stops differing from the board before), the middle between them; a straight line through those middles gives
+    // both the angle and the place. Done twice, the second time across the line found the first time.
+    let edgeMids = null;
+    if (TR.axEdges) {
+      const onDart = (x, y) => { if (chg(x, y) >= T) return true; const r0 = at(YR, x, y), c0 = at(YC, x, y); return r0 != null && c0 != null && Math.abs(c0 - r0) >= (TR.edgeD || 18); };
+      for (let pass = 0; pass < 2; pass++) { const ms = [];
+        for (let tm = (TR.edgeFrom || 20); tm >= (TR.edgeTo || 3); tm -= 0.75) { const t = -tm * pxS, cx0 = o0x + ux * t, cy0 = o0y + uy * t; if (cx0 < 2 || cy0 < 2 || cx0 > sz - 3 || cy0 > sz - 3) continue;
+          const os = []; for (let o = -7 * pxS; o <= 7 * pxS + 0.001; o += 0.5) if (onDart(cx0 - uy * o, cy0 + ux * o)) os.push(o);
+          if (os.length < 3) continue;
+          // the block of dart around the line (gaps under 1.2 mm bridged: the dark barrel over black shows in parts)
+          const blocks = []; let b0 = os[0], b1 = os[0]; for (let k = 1; k < os.length; k++) { if (os[k] - b1 <= 1.2 * pxS) b1 = os[k]; else { blocks.push([b0, b1]); b0 = b1 = os[k]; } } blocks.push([b0, b1]);
+          let best = null; for (const [a, b] of blocks) { const wdt = (b - a) / pxS; if (wdt < 2.5 || wdt > 10) continue; const m = (a + b) / 2; if (!best || Math.abs(m) < Math.abs(best)) best = m; }
+          if (best != null && Math.abs(best) <= 4 * pxS) ms.push([cx0 - uy * best, cy0 + ux * best]); }
+        if (ms.length < 5) break;
+        // a line through the middles, the ones far off it dropped once
+        const fit = (P) => { const mx = P.reduce((a, p) => a + p[0], 0) / P.length, my = P.reduce((a, p) => a + p[1], 0) / P.length; let sxx = 0, sxy = 0, syy = 0;
+          for (const [x, y] of P) { sxx += (x - mx) ** 2; sxy += (x - mx) * (y - my); syy += (y - my) ** 2; } const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); return [mx, my, Math.cos(th), Math.sin(th)]; };
+        let [mx, my, vx, vy] = fit(ms); const keep = ms.filter(([x, y]) => Math.abs((x - mx) * -vy + (y - my) * vx) <= 0.8 * pxS);
+        if (keep.length >= 5) [mx, my, vx, vy] = fit(keep);
+        if (vx * ux + vy * uy < 0) { vx = -vx; vy = -vy; }
+        if (vx * ux + vy * uy < Math.cos((TR.edgeMaxTurn || 15) * Math.PI / 180)) break;
+        const k = (sh.tip[0] - mx) * vx + (sh.tip[1] - my) * vy; o0x = mx + vx * k; o0y = my + vy * k; ux = vx; uy = vy; edgeMids = keep.length >= 5 ? keep : ms; } }
+    // Or the barrel's two edges as whole lines: new edges (in the picture with the dart, not before) running along the
+    // dart, added up over the barrel's length so that even a faint edge over black counts. The best pair of parallel
+    // edges a barrel's width apart; the centre line runs midway, at their angle.
+    let edgePair = null;
+    if (TR.axPair) {
+      const g = (Y, x, y, wx, wy) => { const a = at(Y, x + wx * 0.75, y + wy * 0.75), b = at(Y, x - wx * 0.75, y - wy * 0.75); return a == null || b == null ? null : a - b; };
+      const T0 = (TR.pairFrom || 18) * pxS, T1 = (TR.pairTo || 2) * pxS, OM = 8 * pxS; let bestAll = null;
+      for (let dg = -(TR.pairTurn || 12); dg <= (TR.pairTurn || 12); dg += 1) { const c = Math.cos(dg * Math.PI / 180), s = Math.sin(dg * Math.PI / 180), vx = ux * c - uy * s, vy = ux * s + uy * c, wx = -vy, wy = vx;
+        const prof = [];
+        for (let o = -OM; o <= OM + 0.001; o += 0.5) { let sum = 0, k = 0, on = 0;
+          for (let t = -T0; t <= -T1; t += 0.75) { const x = o0x + vx * t + wx * o, y = o0y + vy * t + wy * o, gc = g(YC, x, y, wx, wy), gr = g(YR, x, y, wx, wy); if (gc == null || gr == null) continue; const e = Math.max(0, Math.abs(gc) - Math.abs(gr) - 4); sum += e; if (e >= (TR.pairOn || 10)) on++; k++; }
+          // an edge runs the whole way along the barrel: weight by how much of the length it covers
+          prof.push([o, k >= 6 ? (sum / k) * (TR.pairNoCov ? 1 : on / k) : 0]); }
+        const peaks = prof.filter((p, i) => i > 0 && i < prof.length - 1 && p[1] >= prof[i - 1][1] && p[1] >= prof[i + 1][1] && p[1] > (TR.pairPk || 1));
+        for (let i = 0; i < peaks.length; i++) for (let j = i + 1; j < peaks.length; j++) { const wd = (peaks[j][0] - peaks[i][0]) / pxS; if (wd < (TR.pairMinW || 3.5) || wd > (TR.pairMaxW || 9)) continue;
+          const sc = Math.min(peaks[i][1], peaks[j][1]); if (!bestAll || sc > bestAll.sc) bestAll = { sc, vx, vy, m: (peaks[i][0] + peaks[j][0]) / 2, a: peaks[i][0], b: peaks[j][0], dg }; } }
+      if (bestAll && bestAll.sc >= (TR.pairMinSc || 2)) { const { vx, vy, m } = bestAll, wx = -vy, wy = vx; const bx0 = o0x + wx * m, by0 = o0y + wy * m;
+        const k = (sh.tip[0] - bx0) * vx + (sh.tip[1] - by0) * vy; o0x = bx0 + vx * k; o0y = by0 + vy * k; ux = vx; uy = vy; edgePair = bestAll; } }
+    if (TR.dbgAxis) this._ax = { o0: [o0x, o0y], u: [ux, uy], tip: sh.tip.slice(), pxS, edgeMids, edgePair, rings: ringsUsed };
     // E: walk along the dart's line through the tip; the last place with change before 1.2 mm of none
     // A clear change always counts. A faint one only over a dark field (a dark point over black hardly shows). Undisturbed
     // light or coloured field after the end: the point would show there, so the dart ends where that field starts.
     // The walk goes on past the first look's tip as long as the dart does: a barrel over black shows only in bands
     // (its dark parts are as dark as the board), so over a dark field a gap of several mm is still the same dart.
-    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (TR.sharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
+    const Ts = TR.sharpTs || 24, lightGap = (TR.sharpLightGap || 0.5) * pxS, reach = (!TR.noSharpLong ? (TR.sharpReach || 40) : 6) * pxS, darkGapPx = (TR.sharpDarkGap || 6) * pxS;
     const walk = (back) => { let lightRun = 0, allDark = true; lastHit = null;
     for (let t = -back * pxS; t <= reach; t += step) {
       if (o0x + ux * t < 1 || o0y + uy * t < 1 || o0x + ux * t > sz - 2 || o0y + uy * t > sz - 2) break;
@@ -1259,7 +1345,7 @@
       // over black a dark barrel matches the board's brightness, but not its speckled texture: the average pixel
       // difference across the dart, against the same measure on board beside the dart (the noise of the two pictures)
       let tex = false;
-      if (TR.sharpLong && !TR.noSharpTex) { const mad = (cx, cy) => { let s2 = 0, k2 = 0; for (let a2 = -1; a2 <= 1; a2++) for (const o of [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]) {
+      if (!TR.noSharpLong && TR.sharpTex) { const mad = (cx, cy) => { let s2 = 0, k2 = 0; for (let a2 = -1; a2 <= 1; a2++) for (const o of [-1.5, -1, -0.5, 0, 0.5, 1, 1.5]) {
             const qx = cx + ux * a2 * 0.5 - uy * o, qy = cy + uy * a2 * 0.5 + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); if (r0 != null && c0 != null) { s2 += Math.abs(c0 - r0); k2++; } } return k2 ? s2 / k2 : 0; };
         const side = 5 * pxS, nz = Math.max(3, Math.min(mad(ax - uy * side, ay + ux * side), mad(ax + uy * side, ay - ux * side)));
         tex = mad(ax, ay) >= Math.max(TR.sharpTexMin || 14, nz * (TR.sharpTexK || 3.5)); }
@@ -1268,7 +1354,7 @@
       if (TR.dbgWalk) console.log('W', (t / pxS).toFixed(2), Math.round(c), Math.round(dk), yr && Math.round(yr), yc && Math.round(yc));
       if (lastHit === t) continue;
       { if (TR.sharpLight && yr != null && yr >= 90 && c < Ts && dk < 15) lightRun += step; else lightRun = 0;
-        if (lastHit != null && (t - lastHit > (allDark && TR.sharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
+        if (lastHit != null && (t - lastHit > (allDark && !TR.noSharpLong ? darkGapPx : gapPx) || lightRun >= lightGap)) break; }
     }
     };
     walk(TR.sharpBack || 4);
@@ -1292,7 +1378,7 @@
       if (last != null) lastHit = last;
     }
     if (lastHit == null) return null;
-    E = [o0x + ux * lastHit, o0y + uy * lastHit];
+    E = [o0x + ux * lastHit, o0y + uy * lastHit]; const out0 = {};
     // the end on the point's own middle: just behind the end, the middle of the dark run across the dart
     if (!TR.noSharpEndMid) { const tb = lastHit - 0.4 * pxS, bx0 = o0x + ux * tb, by0 = o0y + uy * tb, run = [];
       for (let o = -2.5 * pxS; o <= 2.5 * pxS + 0.001; o += 0.25) { const qx = bx0 - uy * o, qy = by0 + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy);
@@ -1300,6 +1386,20 @@
       let bestM = null; for (let i = 0; i < run.length; i++) if (run[i][1]) { let j = i; while (j + 1 < run.length && run[j + 1][1]) j++;
         const m = (run[i][0] + run[j][0]) / 2; if (bestM == null || Math.abs(m) < Math.abs(bestM)) bestM = m; i = j; }
       if (bestM != null && Math.abs(bestM) <= 2 * pxS) { E = [E[0] - uy * bestM, E[1] + ux * bestM]; if (TR.dbgSharp) console.log('SH end moved across', (bestM / pxS).toFixed(2), 'mm'); } }
+    // The end we see is the barrel, not the point: the dart is as wide there as a barrel. The point goes on past it,
+    // and since it doesn't show, it lies over a dark field: the first dark stretch along the dart's line past the barrel.
+    let hidPt = null, wid = null;
+    if (TR.hidPt) {
+      const wAt = (t) => { let cnt = 0; for (let o = -5 * pxS; o <= 5 * pxS + 0.001; o += 0.5) { const qx = o0x + ux * t - uy * o, qy = o0y + uy * t + ux * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy);
+        if (chg(qx, qy) >= Ts || (r0 != null && c0 != null && Math.abs(r0 - c0) >= 35)) cnt++; } return cnt * 0.5 / pxS; };
+      const tEnd = (E[0] - o0x) * ux + (E[1] - o0y) * uy;
+      wid = Math.max(wAt(tEnd - 0.8 * pxS), wAt(tEnd - 1.5 * pxS));
+      if (wid >= (TR.barrelW || 3.5)) { let run = null;
+        for (let d = 0.5; d <= (TR.hidReach || 8); d += 0.25) { const qx = E[0] + ux * d * pxS, qy = E[1] + uy * d * pxS, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); if (r0 == null || c0 == null) break;
+          if (r0 - c0 >= 35 && c0 < 100) { run = null; break; }            // a point is seen after all: no guess
+          if (r0 < (TR.hidDark || 70)) { if (!run) run = { a: d, b: d }; else run.b = d; } else if (run || d > 2.5) break; }
+        if (run) { const d = Math.min(run.b, run.a + 1.5); hidPt = [E[0] + ux * d * pxS, E[1] + uy * d * pxS]; out0.hid = { wid: +wid.toFixed(1), from: run.a, to: run.b, d }; E = hidPt; } }
+      out0.wid = wid == null ? null : +wid.toFixed(1); }
     const bE = (() => { // E back on the board (inverse of map, by two Newton-free steps using the local scale)
       let b = [bF[0], bF[1]]; for (let k = 0; k < 3; k++) { const q = map(b[0], b[1]), qx = map(b[0] + 0.5, b[1]), qy = map(b[0], b[1] + 0.5);
         const a11 = (qx[0] - q[0]) * 2, a21 = (qx[1] - q[1]) * 2, a12 = (qy[0] - q[0]) * 2, a22 = (qy[1] - q[1]) * 2, det = a11 * a22 - a12 * a21; if (!det) break;
@@ -1309,14 +1409,15 @@
     const br = this.bullR(), rings = br ? [br[0], br[1]].concat(RINGS.slice(2)) : RINGS;
     for (const q of rings) if (Math.abs(r - q) < (TR.sharpCand || 4)) cands.push({ type: 'ring', R: q, d: Math.abs(r - q) });
     if (r > 15.9 && r < 170) { const k = Math.round((ang * 180 / Math.PI - 9) / 18), tb = (9 + 18 * k) * Math.PI / 180, dd = Math.abs(r * Math.sin(ang - tb)); if (dd < (TR.sharpCand || 4)) cands.push({ type: 'rad', t: tb, d: dd }); }
-    const out = { E: bE, Epx: E, endMm: lastHit / pxS, wires: [] };
+    const out = Object.assign(out0, { E: bE, Epx: E, endMm: lastHit / pxS, wires: [] });
     // the dart clearly goes on (or stops) somewhere else than the first look's tip: score from where it really ends
-    let X = bx, Y0 = by; if (TR.sharpLong && Math.abs(lastHit) > 2 * pxS) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.far = true; }
+    let X = bx, Y0 = by; if (hidPt) { [X, Y0] = stdBull(bE[0], bE[1], this.bullR()); out.moved = true; }
+    if (!TR.noSharpLong && Math.abs(lastHit) > 2 * pxS) { [X, Y0] = stdBull(bE[0], bE[1], this.bullR()); out.moved = true; out.far = true; }
     // The point's end clearly seen well behind where the first look put the tip (it ran on over black): the end is the
     // tip, so start from there; the wire checks below still settle the side of any wire right next to it.
     if (!TR.noClearBack && lastHit < -2 * pxS) { const qx = E[0] - ux * 0.4 * pxS, qy = E[1] - uy * 0.4 * pxS, px2 = E[0] + ux * 0.6 * pxS, py2 = E[1] + uy * 0.6 * pxS;
       const yr1 = at(YR, qx, qy), yc1 = at(YC, qx, qy), yr2 = at(YR, px2, py2), yc2 = at(YC, px2, py2);
-      if (yr1 != null && yc1 != null && yr2 != null && yc2 != null && yr1 > 90 && yr1 - yc1 >= 35 && Math.abs(yr2 - yc2) < 20) { X = bE[0]; Y0 = bE[1]; out.moved = true; out.back = true; } } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
+      if (yr1 != null && yc1 != null && yr2 != null && yc2 != null && yr1 > 90 && yr1 - yc1 >= 35 && Math.abs(yr2 - yc2) < 20) { [X, Y0] = stdBull(bE[0], bE[1], this.bullR()); out.moved = true; out.back = true; } } if (TR.dbgSharp) console.log("SH bF", bF.map(v=>v.toFixed(1)), "bE", bE.map(v=>v.toFixed(1)), "r", r.toFixed(1), "pxS", pxS.toFixed(2), "u", ux.toFixed(2), uy.toFixed(2), "E", E.map(v=>v.toFixed(0)), "tip", sh.tip.map(v=>v.toFixed(0)), "cands", cands.length);
     for (const c of cands.sort((p, q) => p.d - q.d)) {
       // the wire through the point of the wire nearest E, direction across ('+' = outwards / anticlockwise normal)
       let here, nrm, along;
@@ -1324,7 +1425,7 @@
       else { along = [Math.cos(c.t), Math.sin(c.t)]; nrm = [-along[1], along[0]]; const L = bE[0] * along[0] + bE[1] * along[1]; here = [L * along[0], L * along[1]]; }
       const h0 = map(here[0], here[1]), h1 = map(here[0] + nrm[0], here[1] + nrm[1]); let nx = h1[0] - h0[0], ny = h1[1] - h0[1]; const nl = Math.hypot(nx, ny); nx /= nl; ny /= nl;
       // the real wire: a bright thin line in the board before the dart, searched across at points along the wire
-      const found = [], wpx = 0.9 * pxS, win = 2.5 * pxS;
+      const found = [], fpts = [], wpx = 0.9 * pxS, win = 2.5 * pxS;
       const SPAN = TR.sharpSpan || 3;
       for (let s = -SPAN; s <= SPAN + 0.001; s += 0.5) {
         let px, py; if (c.type === 'ring') { const a2 = ang + s / c.R; [px, py] = map(c.R * Math.cos(a2), c.R * Math.sin(a2)); } else [px, py] = map(here[0] + along[0] * s, here[1] + along[1] * s);
@@ -1346,13 +1447,22 @@
           let gi = -1, gb = 40; G.forEach(([o, v], i) => { if (v > gb) { gb = v; gi = i; } });
           if (gi >= 0) { let i0 = gi, i1 = gi; while (i0 > 0 && G[i0 - 1][1] >= 0.9 * gb) i0--; while (i1 < G.length - 1 && G[i1 + 1][1] >= 0.9 * gb) i1++;
             bo = TR.noSharpMid ? G[gi][0] : (G[i0][0] + G[i1][0]) / 2; } }
-        if (bo != null && Math.abs(bo) < win - 0.6) { found.push(bo); if (TR.dbgSharpPts) (out.pts = out.pts || []).push([px + nx * bo, py + ny * bo]); }
+        if (bo != null && Math.abs(bo) < win - 0.6) { found.push(bo); fpts.push([px + nx * bo, py + ny * bo, bo]); if (TR.dbgSharpPts) (out.pts = out.pts || []).push([px + nx * bo, py + ny * bo]); }
       }
       if (TR.dbgSharp) console.log('SH wire', c.type, c.R || c.t, 'found', found.map(v => (v / pxS).toFixed(1)).join(' '));
       if (found.length < (TR.sharpMin || 5)) continue;
       const srt = found.slice().sort((p, q) => p - q), delta = srt[srt.length >> 1], agree = found.filter(v => Math.abs(v - delta) <= 0.5 * pxS).length;
       if (agree < Math.max(TR.sharpMin || 5, found.length * (TR.sharpAgree || 0.5))) continue;
-      const w0 = [h0[0] + nx * delta, h0[1] + ny * delta], dE = ((E[0] - w0[0]) * nx + (E[1] - w0[1]) * ny) / pxS;   // mm, + = '+' side
+      // The wire as found in the picture, not as the calibration draws it: a line through the found points (its
+      // direction too), so a calibration that is a little off in place or angle doesn't tilt or shift the wire.
+      let w0 = [h0[0] + nx * delta, h0[1] + ny * delta];
+      if (TR.wireFit) { const P = fpts.filter(q => Math.abs(q[2] - delta) <= 0.5 * pxS);
+        if (P.length >= 4) { const mx = P.reduce((a, q) => a + q[0], 0) / P.length, my = P.reduce((a, q) => a + q[1], 0) / P.length;
+          let sxx = 0, sxy = 0, syy = 0; for (const q of P) { sxx += (q[0] - mx) ** 2; sxy += (q[0] - mx) * (q[1] - my); syy += (q[1] - my) ** 2; }
+          const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), dx = Math.cos(th), dy = Math.sin(th); let mnx = -dy, mny = dx; if (mnx * nx + mny * ny < 0) { mnx = -mnx; mny = -mny; }
+          const spread = Math.sqrt(Math.max(sxx, syy) / P.length);
+          if (spread >= 1.2 * pxS && mnx * nx + mny * ny > Math.cos((TR.wireFitMax || 35) * Math.PI / 180)) { nx = mnx; ny = mny; const k = (E[0] - mx) * dx + (E[1] - my) * dy; w0 = [mx + dx * k, my + dy * k]; } } }
+      const dE = ((E[0] - w0[0]) * nx + (E[1] - w0[1]) * ny) / pxS;   // mm, + = '+' side
       const lo = TR.sharpLum || 2.2, lum = sd => at(YR, w0[0] + nx * sd * lo * pxS, w0[1] + ny * sd * lo * pxS), lp = lum(1), lm = lum(-1);
       let side = 0; let near = TR.sharpNear || 0.5;
       // the end of the point clearly seen (dark over a light field just before the end): no need to guess, the side
@@ -1406,19 +1516,37 @@
           con = k3 ? con / k3 : 0;
           if (con >= (TR.xCon || 15)) {
             if (drop < Math.min(25, Math.max(TR.xIntact || 14, 0.45 * con))) state = 'intact';
-            else if (drop >= Math.max(TR.xCover || 30, 0.6 * con) && tP <= tE + 0.6 * pxS) state = 'covered'; } }
+            else if (drop >= Math.max(TR.xCover || 30, 0.6 * con) && tP <= tE + 0.3 * pxS) state = 'covered'; } }
         const far = -sApp, ad = Math.abs(dE);
         const qx = E[0] - ux * 0.4 * pxS, qy = E[1] - uy * 0.4 * pxS, yr1 = at(YR, qx, qy), yc1 = at(YC, qx, qy);
         const px2 = E[0] + ux * 0.6 * pxS, py2 = E[1] + uy * 0.6 * pxS, yr2 = at(YR, px2, py2), yc2 = at(YC, px2, py2);
         const clearEnd = lastHit < reach - 1 * pxS && yr1 != null && yc1 != null && yr2 != null && yc2 != null && yr1 > 90 && yr1 - yc1 >= 35 && Math.abs(yr2 - yc2) < 20;
         const lumF = far === 1 ? lp : lm;
         side = 0;
-        if (ad >= (TR.xFar || 1.5)) side = Math.sign(dE);                                   // the end is well clear of this wire
+        // A light (or coloured) field on one side of the wire, dark on the other: the steel would show over the light
+        // field. Nothing of the dart on the light field next to where it ends (a shadow darkens the field but keeps its
+        // colour; the dart is grey) means the tip is on the dark side.
+        let lightClear = false, lcInfo = null;
+        if (!TR.noLightClear && lp != null && lm != null && ad < (TR.lcMax || 3) && ((lp > 90 && lm < 60) || (lm > 90 && lp < 60))) {
+          const sL = lp > 90 ? 1 : -1, ax2 = -ny, ay2 = nx, sE = (E[0] - w0[0]) * ax2 + (E[1] - w0[1]) * ay2; let depth = 0, seen = 0, darkN = 0;
+          // how far into the light field the dart shows: a point lying on the field runs into it; a shadow or the
+          // barrel's edge only hugs the wire
+          for (let s = sE - 2.5 * pxS; s <= sE + 2.5 * pxS + 0.001; s += 0.5) for (let o = 0.3 * pxS; o <= (TR.lcDeep || 4) * pxS + 0.001; o += 0.5) {
+            const qx = w0[0] + ax2 * s + nx * sL * o, qy = w0[1] + ay2 * s + ny * sL * o, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy); if (r0 == null || c0 == null || r0 < 90) continue; seen++;
+            if (r0 - c0 >= (TR.lcD || 35) && c0 < (TR.lcC || 110)) { darkN++; depth = Math.max(depth, o / pxS); } }
+          lcInfo = { depth: +depth.toFixed(2), dark: darkN, n: seen };
+          lightClear = seen >= 8 && depth < (TR.lcDepth || 2.4) && state !== 'covered';
+          if (lightClear) side = -sL; }
+        if (lightClear) { /* decided: the dark side */ }
+        else if (ad >= (TR.xFar || 1.5)) side = Math.sign(dE);                                   // the end is well clear of this wire
         else if (state === 'intact') side = sApp;                                           // rule 2: unbroken wire
         else if (state === 'covered') side = far;                                           // rules 2 and 3: the dart lies over it
-        else if (ad >= (clearEnd ? 0.15 : 0.5)) side = Math.sign(dE);                       // rule 1, wire not readable at the crossing
+        // rule 1 at the wire itself: the point is seen to end right at the wire, and the field across it is light too,
+        // where the point would show: it stopped on the side it came from
+        else if (!TR.noEndAtWire && clearEnd && sApp && ad < 0.5 && lumF != null && lumF > 90) side = sApp;
+        else if (ad >= (clearEnd ? 0.15 : (TR.xNear || 0.5))) side = Math.sign(dE);                       // rule 1, wire not readable at the crossing
         else if (sApp && lumF != null && lumF < 60 && yr1 != null && yc1 != null && yr1 > 90 && yr1 - yc1 >= 35) side = far;   // rule 3 without a readable wire
-        xs = { st: state, drop: Math.round(drop), con: Math.round(con), sApp, clear: clearEnd };
+        xs = { st: state, drop: Math.round(drop), con: Math.round(con), sApp, clear: clearEnd, lc: lightClear, lcI: lcInfo };
       }
       const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
       if (xs) wireSeen = xs;
