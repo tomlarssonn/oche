@@ -1387,7 +1387,41 @@
           con = k3 ? con / k3 : 0;
           wireSeen = { drop: Math.round(drop), con: Math.round(con) };
           if (con >= (TR.wireSeenCon || 15) && drop < Math.min(25, Math.max(TR.wireSeenDrop || 14, 0.45 * con))) side = sApp; } }
+      // ---- The rules, in order (replaces the decision above unless TR.oldSide):
+      // 1. Where the point is seen to end is where it ends.
+      // 2. A tip is past a wire only if the dart lies over that wire where it crosses: the wire's bright line is broken
+      //    there. Unbroken, the tip stopped on the side the dart came from.
+      // 3. A point running over the light field that breaks the wire and then can't be seen went on into the black.
+      // 4. Nothing seen: no change here (the guess along the dart's own line is made elsewhere).
+      let xs = null;
+      if (!TR.oldSide) {
+        // the side the dart comes from: its line meets the wire going from that side to the other
+        const den = ux * nx + uy * ny, tE = (E[0] - o0x) * ux + (E[1] - o0y) * uy, sApp = Math.abs(den) > 0.25 ? -Math.sign(den) : 0;
+        let state = 'none', drop = 0, con = 0, tP = null;
+        if (sApp && Math.abs(den) > 0.25) {
+          tP = ((w0[0] - o0x) * nx + (w0[1] - o0y) * ny) / den; const P = [o0x + ux * tP, o0y + uy * tP], wpx2 = 1.2 * pxS; let k3 = 0;
+          for (const a of [-0.5, 0, 0.5]) { const qx = P[0] - ny * a, qy = P[1] + nx * a, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy);
+            const s1 = at(YR, qx + nx * wpx2, qy + ny * wpx2), s2 = at(YR, qx - nx * wpx2, qy - ny * wpx2);
+            if (r0 == null || c0 == null || s1 == null || s2 == null) continue; drop = Math.max(drop, r0 - c0); con += r0 - Math.max(s1, s2); k3++; }
+          con = k3 ? con / k3 : 0;
+          if (con >= (TR.xCon || 15)) {
+            if (drop < Math.min(25, Math.max(TR.xIntact || 14, 0.45 * con))) state = 'intact';
+            else if (drop >= Math.max(TR.xCover || 30, 0.6 * con) && tP <= tE + 0.6 * pxS) state = 'covered'; } }
+        const far = -sApp, ad = Math.abs(dE);
+        const qx = E[0] - ux * 0.4 * pxS, qy = E[1] - uy * 0.4 * pxS, yr1 = at(YR, qx, qy), yc1 = at(YC, qx, qy);
+        const px2 = E[0] + ux * 0.6 * pxS, py2 = E[1] + uy * 0.6 * pxS, yr2 = at(YR, px2, py2), yc2 = at(YC, px2, py2);
+        const clearEnd = lastHit < reach - 1 * pxS && yr1 != null && yc1 != null && yr2 != null && yc2 != null && yr1 > 90 && yr1 - yc1 >= 35 && Math.abs(yr2 - yc2) < 20;
+        const lumF = far === 1 ? lp : lm;
+        side = 0;
+        if (ad >= (TR.xFar || 1.5)) side = Math.sign(dE);                                   // the end is well clear of this wire
+        else if (state === 'intact') side = sApp;                                           // rule 2: unbroken wire
+        else if (state === 'covered') side = far;                                           // rules 2 and 3: the dart lies over it
+        else if (ad >= (clearEnd ? 0.15 : 0.5)) side = Math.sign(dE);                       // rule 1, wire not readable at the crossing
+        else if (sApp && lumF != null && lumF < 60 && yr1 != null && yc1 != null && yr1 > 90 && yr1 - yc1 >= 35) side = far;   // rule 3 without a readable wire
+        xs = { st: state, drop: Math.round(drop), con: Math.round(con), sApp, clear: clearEnd };
+      }
       const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
+      if (xs) wireSeen = xs;
       out.wires.push({ w0: w0.map(v => +v.toFixed(1)), n: [nx, ny].map(v => +v.toFixed(3)), Epx: E.map(v => +v.toFixed(1)), type: c.type, dE: +dE.toFixed(2), lp: lp && Math.round(lp), lm: lm && Math.round(lm), side, cur, wireSeen });
       if (!side || side === cur) continue;
       if (c.type === 'ring') { const rr = c.R + side * 0.5, a2 = Math.atan2(Y0, X); X = rr * Math.cos(a2); Y0 = rr * Math.sin(a2); }
