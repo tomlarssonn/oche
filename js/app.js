@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.45';
+  const VERSION = '0.10.47';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -265,7 +265,7 @@
     const i = g.darts.findIndex(d => d.vid === vid && d.src === 'cam'); if (i < 0) return;   // changed by hand since: leave it
     if (O.replay(g).over) return;
     const old = g.darts[i];
-    g.darts[i] = Object.assign({}, dart, { src: 'cam', vid });
+    g.darts[i] = Object.assign({}, dart, { src: 'cam', vid, firstLabel: old.firstLabel || O.label(old) });
     const S = O.replay(g);
     toast(`Second look: ${O.label(old)} → ${O.label(dart)}`);
     if (S.over) finishMatch(S);
@@ -605,7 +605,10 @@
     let S = O.replay(g);
     if (S.over) return;
     if (play.sel >= 0) {                     // replacing a chosen dart
-      const idx = play.sel; g.darts[idx] = d; play.sel = -1; S = O.replay(g);
+      const idx = play.sel, old = g.darts[idx];
+      // keep which camera dart this replaces and what the camera said, for the check files
+      if (old && (old.vid != null || old.wasVid != null)) d = Object.assign({}, d, { wasVid: old.vid != null ? old.vid : old.wasVid, wasLabel: old.wasLabel || O.label(old) });
+      g.darts[idx] = d; play.sel = -1; S = O.replay(g);
       // Precision: a dart changed into a hit ends the visit there, so the darts after it in that visit go
       if (g.type === 'prec' && g.opts.hitEnds && S.dartRes[idx] && S.dartRes[idx].hit && g.darts.length > idx + 1) { g.darts.length = idx + 1; S = O.replay(g); }
       if (play.waiting && S.turn.length) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
@@ -1147,7 +1150,11 @@
     b.disabled = false; if (!icon) b.textContent = old;
     if (!recs) { toast('No answer from the camera device — try again'); return; }
     if (!recs.length) { toast('No darts detected yet'); return; }
-    const data = { app: 'oche', kind: 'detections', version: VERSION, saved: new Date().toISOString(), records: recs };
+    // the game as scored (with your corrections) so each camera dart can be checked against what it really was
+    const gm = play.game || (history.length ? history[0] : null);
+    const game = gm ? { type: gm.type, darts: gm.darts.map((d, i) => ({ i, vid: d.vid != null ? d.vid : (d.wasVid != null ? d.wasVid : null), label: O.label(d),
+      camera: d.wasLabel || null, firstLook: d.firstLabel || null, byHand: d.wasVid != null, at: d.at || null })) } : null;
+    const data = { app: 'oche', kind: 'detections', version: VERSION, saved: new Date().toISOString(), records: recs, game };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
     const d = new Date(), z = n => String(n).padStart(2, '0');

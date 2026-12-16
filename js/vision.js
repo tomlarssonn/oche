@@ -1372,8 +1372,23 @@
         if (lp < 60 && lm > 1.8 * lp && okP) side = 1; else if (lm < 60 && lp > 1.8 * lm && okM) side = -1;
         // light or coloured on both sides: a dark point shows on either, so the end we see is the end. Take its side.
         else if (!TR.noSharpBothLight && lp > 90 && lm > 90 && Math.abs(dE) >= (TR.sharpMinSide || 0.15)) side = Math.sign(dE); }
+      // Crossing a wire means the dart lies over it: where the dart's line meets the wire, the bright wire is hidden.
+      // A wire still shining there, unbroken, means the point stopped at it on the side it came from.
+      let wireSeen = null;
+      if (side && !TR.noWireSeen && Math.abs(dE) < (TR.wireSeenMax || 1.0)) {
+        const bx2 = E[0] - ux * 1.2 * pxS, by2 = E[1] - uy * 1.2 * pxS, sApp = Math.sign((bx2 - w0[0]) * nx + (by2 - w0[1]) * ny);
+        const den = ux * nx + uy * ny;
+        if (sApp && side !== sApp && Math.abs(den) > 0.25) {
+          const tX = ((w0[0] - o0x) * nx + (w0[1] - o0y) * ny) / den, P = [o0x + ux * tX, o0y + uy * tX];
+          const wpx2 = 1.2 * pxS; let drop = 0, con = 0, k3 = 0;
+          for (const a of [-0.5, 0, 0.5]) { const qx = P[0] - ny * a, qy = P[1] + nx * a, r0 = at(YR, qx, qy), c0 = at(YC, qx, qy);
+            const s1 = at(YR, qx + nx * wpx2, qy + ny * wpx2), s2 = at(YR, qx - nx * wpx2, qy - ny * wpx2);
+            if (r0 == null || c0 == null || s1 == null || s2 == null) continue; drop = Math.max(drop, r0 - c0); con += r0 - Math.max(s1, s2); k3++; }
+          con = k3 ? con / k3 : 0;
+          wireSeen = { drop: Math.round(drop), con: Math.round(con) };
+          if (con >= (TR.wireSeenCon || 15) && drop < Math.min(25, Math.max(TR.wireSeenDrop || 14, 0.45 * con))) side = sApp; } }
       const cur = c.type === 'ring' ? Math.sign(Math.hypot(X, Y0) - c.R) : Math.sign(X * nrm[0] + Y0 * nrm[1]);
-      out.wires.push({ w0: w0.map(v => +v.toFixed(1)), n: [nx, ny].map(v => +v.toFixed(3)), Epx: E.map(v => +v.toFixed(1)), type: c.type, dE: +dE.toFixed(2), lp: lp && Math.round(lp), lm: lm && Math.round(lm), side, cur });
+      out.wires.push({ w0: w0.map(v => +v.toFixed(1)), n: [nx, ny].map(v => +v.toFixed(3)), Epx: E.map(v => +v.toFixed(1)), type: c.type, dE: +dE.toFixed(2), lp: lp && Math.round(lp), lm: lm && Math.round(lm), side, cur, wireSeen });
       if (!side || side === cur) continue;
       if (c.type === 'ring') { const rr = c.R + side * 0.5, a2 = Math.atan2(Y0, X); X = rr * Math.cos(a2); Y0 = rr * Math.sin(a2); }
       else { const L = X * along[0] + Y0 * along[1]; X = L * along[0] + nrm[0] * side * 0.5; Y0 = L * along[1] + nrm[1] * side * 0.5; }
@@ -2122,6 +2137,36 @@
     const C = cam.C, D = cam.ray(fx + ox, fy + oy), lam = (L * u[2] - C[2]) / D[2]; if (!(lam > 0)) return null;
     const T = [C[0] + lam * D[0] - L * u[0], C[1] + lam * D[1] - L * u[1]], ti = cam.project(T[0], T[1], 0);
     let gx = ti[0] - ox, gy = ti[1] - oy;
+    const TR0 = this.trace || {};
+    // The seen part runs along the dart (flights and shaft in a line): the dart's own line beats the usual angle.
+    // Same length from the flights, along that line.
+    if (TR0.ownAxis) {
+      let mx = 0, my = 0; for (const p of blob) { mx += p % w; my += (p - p % w) / w; } mx /= blob.length; my /= blob.length;
+      let sxx = 0, sxy = 0, syy = 0; for (const p of blob) { const x = p % w - mx, y = (p - p % w) / w - my; sxx += x * x; sxy += x * y; syy += y * y; }
+      const tr = sxx + syy, det = sxx * syy - sxy * sxy, l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - det)), l2 = tr - l1;
+      const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); let ax = Math.cos(th), ay = Math.sin(th);
+      const mvx = gx - fx, mvy = gy - fy, Lg = Math.hypot(mvx, mvy);
+      if (TR0.dbgHide) console.log('HIDE axis elong', Math.sqrt(l1 / Math.max(1e-6, l2)).toFixed(2), 'angle', (Math.acos(Math.abs(ax * mvx + ay * mvy) / Math.max(1e-6, Lg)) * 180 / Math.PI).toFixed(1));
+      // the shaft's end: the blob's pixels reaching furthest towards the tip; the line from the back of the flights
+      // through there is the dart's line (wide flights make the blob's own long axis unreliable)
+      let sxE = 0, syE = 0, nE = 0; { const pr2 = blob.map(p => (p % w - fx) * mvx + ((p - p % w) / w - fy) * mvy), th2 = pr2.slice().sort((a2, b2) => b2 - a2)[Math.min(pr2.length - 1, Math.max(2, Math.round(pr2.length * 0.02)))];
+        blob.forEach((p, i) => { if (pr2[i] >= th2) { sxE += p % w; syE += (p - p % w) / w; nE++; } }); }
+      if (nE && TR0.shaftLine) { sxE /= nE; syE /= nE; const vx2 = sxE - fx, vy2 = syE - fy, l3 = Math.hypot(vx2, vy2);
+        const cosB = l3 > 0 ? (vx2 * mvx + vy2 * mvy) / (l3 * Lg) : 0;
+        if (TR0.dbgHide) console.log('HIDE shaft line', l3.toFixed(1), 'px long', (Math.acos(Math.min(1, cosB)) * 180 / Math.PI).toFixed(1), 'deg from the usual angle');
+        if (l3 > Lg * (TR0.shaftMin || 0.25) && cosB > Math.cos((TR0.ownAxisDeg || 30) * Math.PI / 180)) { gx = fx + vx2 / l3 * Lg; gy = fy + vy2 / l3 * Lg; } }
+      else if (Lg > 10 && l2 > 0 && Math.sqrt(l1 / l2) >= (TR0.ownAxisElong || 2.2)) {
+        if (ax * mvx + ay * mvy < 0) { ax = -ax; ay = -ay; }
+        const cosA = (ax * mvx + ay * mvy) / Lg;
+        if (cosA > Math.cos((TR0.ownAxisDeg || 40) * Math.PI / 180)) {
+          // flights end on that line: the blob's extreme against the direction of the tip
+          let mn = Infinity; for (const p of blob) { const t = (p % w - mx) * ax + ((p - p % w) / w - my) * ay; if (t < mn) mn = t; }
+          const sx = mx + ax * mn, sy = my + ay * mn; gx = sx + ax * Lg; gy = sy + ay * Lg;
+          if (TR0.dbgHide) console.log('HIDE own axis', (Math.acos(Math.min(1, cosA)) * 180 / Math.PI).toFixed(1), 'deg from the usual angle');
+          fx = sx; fy = sy;
+        }
+      }
+    }
     // A hidden tip can only be where something hides it: behind a dart already in this turn. If the guess lands on board
     // that is in plain view, the tip is not there: take the nearest hidden place along the dart's line instead.
     const pv = this.prevTurn, TR = this.trace || {};
