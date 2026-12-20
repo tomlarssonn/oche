@@ -749,6 +749,7 @@
       try { await this.video.play(); } catch (e) { /* plays once attached */ }
       await new Promise(r => { if (this.video.videoWidth) r(); else this.video.onloadedmetadata = () => r(); });
       this.running = true; this.sharp = null; this.wantSharp = true;
+      if (this.cal && this.cal.zoom && this.cal.zoom.native) await this.setNativeZoom(this.cal.zoom.native);
       this.resize();
       this.timer = setInterval(() => this.tick(), 100);
       this.setStatus(this.cal ? 'ready' : 'uncalibrated');
@@ -765,18 +766,51 @@
     // Processing size: longest side 1280 px
     resize() {
       const vw = this.video.videoWidth, vh = this.video.videoHeight; if (!vw) return;
-      const k = Math.min(1, 1280 / Math.max(vw, vh));
-      this.W = Math.round(vw * k); this.H = Math.round(vh * k);
+      const c = this.crop(), k = Math.min(1, 1280 / Math.max(c.w, c.h));
+      this.W = Math.round(c.w * k); this.H = Math.round(c.h * k);
       this.canvas.width = this.W; this.canvas.height = this.H;
       this.buildGeometry();
     }
+    // Zoom. cal.zoom = { x, y, w, h }: a crop of the camera picture (0..1), processed at the camera's full size, so a
+    // board far away gets more pixels; or { native: z }: the camera's own zoom, where the browser offers it.
+    zoomRect() { const z = this.cal && this.cal.zoom; return z && z.w > 0 && z.h > 0 && z.w < 1 + 1e-9 ? z : null; }
+    crop() { const vw = this.video.videoWidth || 0, vh = this.video.videoHeight || 0, z = this.zoomRect();
+      return z ? { x: z.x * vw, y: z.y * vh, w: z.w * vw, h: z.h * vh } : { x: 0, y: 0, w: vw, h: vh }; }
+    drawDet(ctx) { const c = this.crop(); ctx.drawImage(this.video, c.x, c.y, c.w, c.h, 0, 0, this.W, this.H); }
+    v2d(u, v) { const z = this.zoomRect(); return z ? [(u - z.x) / z.w * this.W, (v - z.y) / z.h * this.H] : [u * this.W, v * this.H]; }
+    d2v(x, y) { const z = this.zoomRect(); return z ? [z.x + x / this.W * z.w, z.y + y / this.H * z.h] : [x / this.W, y / this.H]; }
+    nativeZoom() { try { const t = this.stream && this.stream.getVideoTracks()[0], c = t && t.getCapabilities && t.getCapabilities(); return c && c.zoom && c.zoom.max > (c.zoom.min || 1) ? { t, min: c.zoom.min || 1, max: c.zoom.max, now: (t.getSettings().zoom || 1) } : null; } catch (e) { return null; } }
+    async setNativeZoom(z) { const n = this.nativeZoom(); if (!n) return false; try { await n.t.applyConstraints({ advanced: [{ zoom: Math.max(n.min, Math.min(n.max, z)) }] }); return true; } catch (e) { return false; } }
+    // How much to zoom so the board (with room for flights sticking out) just fits; null when not worth it.
+    planZoom(pts) {
+      const vw = this.video.videoWidth, vh = this.video.videoHeight; if (!vw || !pts) return null;
+      const Hib = O.homography(pts.map(([u, v]) => [u * vw, v * vh]), O.CAL_TARGETS); if (!Hib) return null; const Hbi = O.invert(Hib);
+      let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+      for (let a = 0; a < 360; a += 10) { const [x, y] = O.apply(Hbi, 235 * Math.cos(a * Math.PI / 180), 235 * Math.sin(a * Math.PI / 180)); x0 = Math.min(x0, x / vw); x1 = Math.max(x1, x / vw); y0 = Math.min(y0, y / vh); y1 = Math.max(y1, y / vh); }
+      // flights stick out towards the camera: a quarter more room around the board
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; let w = (x1 - x0) * 1.25, h = (y1 - y0) * 1.25;
+      const ar = vw / vh; if (w * vw / (h * vh) < ar) w = h * vh * ar / vw; else h = w * vw / ar / vh;   // the picture's shape
+      const f = Math.min(1 / w, 1 / h); if (f < (this.minZoom || 1.25)) return null;
+      w = Math.min(1, w); h = Math.min(1, h);
+      return { f, rect: { x: Math.max(0, Math.min(1 - w, cx - w / 2)), y: Math.max(0, Math.min(1 - h, cy - h / 2)), w, h } };
+    }
+    // Find the board, then zoom to fit it (the camera's own zoom if offered, else a crop) and find it again.
+    async findAndZoom(on) {
+      let r = this.autoFind(); if (!r.pts || !on) return r;
+      const n = this.nativeZoom(), plan = this.planZoom(r.pts); if (!plan) { r.zoom = null; return r; }
+      if (n) { const z = Math.min(n.max, n.now * plan.f * 0.95); if (z > n.now * 1.2 && await this.setNativeZoom(z)) {
+          await new Promise(res => setTimeout(res, 1200)); const r2 = this.autoFind();
+          if (r2.pts) { r2.zoom = { native: this.nativeZoom() ? this.nativeZoom().now : z }; return r2; }
+          await this.setNativeZoom(n.now); return r; } }
+      r.zoom = plan.rect; return r;
+    }
     // cal: { pts: [[u,v] x4] normalised 0..1 in the video frame, landscape: bool }
-    setCalibration(cal) { this.cal = cal; this.buildGeometry(); this.rebase(); if (this.running) this.setStatus(cal ? 'ready' : 'uncalibrated'); }
+    setCalibration(cal) { this.cal = cal; if (cal && cal.zoom && cal.zoom.native) this.setNativeZoom(cal.zoom.native); this.resize(); this.buildGeometry(); this.rebase(); if (this.running) this.setStatus(cal ? 'ready' : 'uncalibrated'); }
     calOk() { return !!(this.cal && this.running && this.cal.landscape === this.landscape); }
     buildGeometry() {
       this.geo = null;
       if (!this.cal || !this.W) return;
-      const px = this.cal.pts.map(([u, v]) => [u * this.W, v * this.H]);
+      const px = this.cal.pts.map(([u, v]) => this.v2d(u, v));
       const Hib = O.homography(px, O.CAL_TARGETS); if (!Hib) return;
       const Hbi = O.invert(Hib);
       const cam = camModel(Hbi, this.W, this.H), f = cam.f;
@@ -796,10 +830,10 @@
       this.prev = this.ref = this.empty = this.cur = null; this.anchor = null; this.shake = { dx: 0, dy: 0, n: 0, ok: false }; this.stable = 0;
     }
     rebase() { this.stable = 0; this.turnPx = null; this.withDarts = null; this.pending = []; if (this.cur) { this.ref = this.cur.slice(); this.empty = this.cur.slice(); } else this.ref = this.empty = null; }
-    setMode(m) { if (m === 'watch') this.wantSharp = true; if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
+    setMode(m) { if (m === 'watch') this.wantSharp = true; if (m === 'watch' && this.mode !== 'watch') { this.alignCheck = true; this.turnPx = null; this.withDarts = null; this.hiddenWatch = []; } this.mode = m; this.stable = 0; if (m === 'watch' && this.cur) this.ref = this.cur.slice(); if (!this.empty && this.cur) this.empty = this.cur.slice(); }
 
     grabFull() {
-      this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
+      this.drawDet(this.ctx);
       return grey(this.ctx.getImageData(0, 0, this.W, this.H).data, this.W, this.H);
     }
     // Store patches of the (empty) board for auto-alignment. Returns a serialisable ref, or null.
@@ -839,7 +873,7 @@
       this.alignFails = 0;
       if (res.shift < 0.8) return res;                         // nothing worth correcting
       const T = res.T, W = this.W, H = this.H;
-      const pts = this.cal.pts.map(([u, v]) => { const [x, y] = affApply(T, u * W, v * H); return [x / W, y / H]; });
+      const pts = this.cal.pts.map(([u, v]) => { const [x0, y0] = this.v2d(u, v), [x, y] = affApply(T, x0, y0); return this.d2v(x, y); });
       const rpts = ref.pts.map(([x, y]) => affApply(T, x, y).map(Math.round));
       const oldEmpty = this.empty, oldRoi = this.geo.roi;
       this.cal = Object.assign({}, this.cal, { pts, ref: Object.assign({}, ref, { pts: rpts }), aligned: now });
@@ -858,7 +892,7 @@
     grab() {
       const g = this.geo, r = g.roi, P = 14;
       const x0 = Math.max(0, r.x - P), y0 = Math.max(0, r.y - P), x1 = Math.min(this.W, r.x + r.w + P), y1 = Math.min(this.H, r.y + r.h + P);
-      this.ctx.drawImage(this.video, 0, 0, this.W, this.H);
+      this.drawDet(this.ctx);
       const img = this.ctx.getImageData(x0, y0, x1 - x0, y1 - y0), pl = planes(img.data, x1 - x0, y1 - y0);
       return { g: pl.y, a: pl.a, b: pl.b, w: x1 - x0, h: y1 - y0, ox: r.x - x0, oy: r.y - y0, x0, y0 };
     }
@@ -931,7 +965,7 @@
 
     tick() {
       if (!this.running || !this.video.videoWidth) return;
-      if (this.W !== Math.round(this.video.videoWidth * Math.min(1, 1280 / Math.max(this.video.videoWidth, this.video.videoHeight)))) this.resize();
+      { const c = this.crop(); if (this.W !== Math.round(c.w * Math.min(1, 1280 / Math.max(c.w, c.h)))) this.resize(); }
       if (!this.calOk() || !this.geo) { this.setStatus(this.cal ? 'orientation' : 'uncalibrated'); return; }
       const g = this.geo, Fp = this.lastFp = this.grab(), area = g.area, W = g.roi.w, H = g.roi.h;
       // frozen picture? (iOS can stop updating a hidden video)
@@ -961,6 +995,7 @@
       // second look at the darts just scored, once the board has been still a while (and nothing new has landed)
       if (this.pending && this.pending.length && Date.now() >= this.pending[0].due && !this.replaying
           && (this.mode !== 'watch' || diffTol3(F, this.ref, g.mask, thr, W, H) < minPx)) this.recheck(F, minPx, maxPx, W, H);
+      if (this.mode === 'removal' && this.hiddenWatch && this.hiddenWatch.length) { try { this.revealCheck(F, thr, minPx, maxPx, W, H); } catch (e) { this.hiddenWatch = []; } }
       if (this.mode === 'removal' && this.pulledCheck(F, thr, minPx, W, H)) {
         this.empty = F.slice(); this.ref = F.slice(); this.withDarts = null;
         this.mode = 'watch'; this.turnPx = null; this.wantSharp = true; this.setStatus('watching'); this.emit('cleared'); return;
@@ -1007,6 +1042,34 @@
       return this.detect(F, thr, minPx, maxPx, W, H);
     }
   }
+  // While darts are pulled: a dart scored by a guess (its tip hidden behind darts already in) may show once the darts
+  // in front of it are out. Score it again against the empty board; if its tip is now seen, correct the score.
+  Vision.prototype.revealCheck = function (F, thr, minPx, maxPx, W, H) {
+    const g = this.geo, E = this.empty; if (!g || !E || E.length !== F.length) return;
+    const now = Date.now(), bin = new Uint8Array(W * H); diffTol3(F, E, g.mask, thr, W, H, bin);
+    const list = blobs(bin, g.roi.w, g.roi.h, minPx * 0.25, g.mergePx);
+    const keep = { ref: this.ref, prevTurn: this.prevTurn, _bin: this._bin, recRef: this.recRef, _lastRec: this._lastRec, _lastFin: this._lastFin };
+    for (const hw of this.hiddenWatch) {
+      if (hw.done || now < hw.next) continue; hw.next = now + 600;
+      // the dart itself is still in: most of what was seen of it still differs from the empty board
+      let still = 0; for (const p of hw.px) still += bin[p] ? 1 : 0;
+      if (still < hw.px.length * 0.6) { hw.done = true; continue; }   // pulled: nothing more to see
+      // its piece now: the part of the picture that overlaps it most
+      const mine = new Uint8Array(W * H); for (const p of hw.px) mine[p] = 1;
+      let best = null, bo = 0; for (const b of list) { let o = 0; for (const p of b) o += mine[p]; if (o > bo) { bo = o; best = b; } }
+      if (!best || bo < hw.px.length * 0.5) continue;
+      // darts still in front: everything else that differs from the empty board
+      const others = new Uint8Array(W * H); for (const b of list) if (b !== best) for (const p of b) others[p] = 1;
+      try {
+        this.ref = E; this.recRef = E; this.prevTurn = others; this._bin = bin; this.recheckOn = true;
+        const d = this.scoreBlob(F, best, hw.thr, minPx, maxPx, W, H, true);
+        if (!d || !(d.how === 'seen' || d.how === 'traced' || d.how === 'point')) { if (++hw.tries > 40) hw.done = true; continue; }
+        hw.done = true;
+        if (d.seg !== hw.d.seg || d.mult !== hw.d.mult) { d.vid = hw.vid; d.was = O.label(hw.d); d.revealed = true; this.emit('corrected', { vid: hw.vid, dart: d, was: hw.d, revealed: true }); }
+      } finally { Object.assign(this, keep); this.recheckOn = false; }
+    }
+    this.hiddenWatch = this.hiddenWatch.filter(h => !h.done);
+  };
   Vision.prototype.pulledCheck = function (F, thr, minPx, W, H) {
     const D = this.turnPx, WD = this.withDarts, g = this.geo;
     if (!D || !WD || D.length !== W * H || WD.length !== F.length || !this.empty || this.empty.length !== F.length) return false;
@@ -1082,7 +1145,7 @@
             }
           } } catch (e) { /* keep */ } }
         [x, y] = stdBull(x, y, this.bullR());
-        const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.darkRule ? 'dark' : fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
+        const d = Object.assign(O.scoreAt(x, y), { x, y, src: 'cam', img: (([u, v]) => ({ x: u, y: v }))(this.d2v(ix, iy)), dimg: { x: ix / this.W, y: iy / this.H }, size: px.length, how: fin.how, wire: fin.darkRule ? 'dark' : fin.flipped ? 'moved' : (fin.wires && fin.wires.length ? 'checked' : undefined), cam: g.cam ? [g.cam.C[0], g.cam.C[1]] : null });
         this._lastFin = { x: fin.x, y: fin.y, far: fin.axisFar || tip.far };
         if (again) return d;   // a second look: score only, no measuring sticks or extra snapshots
         // remember darts seen whole (tip seen, flights seen) as measuring sticks for hidden ones
@@ -1166,6 +1229,8 @@
         d.vid = this.vidN = (this.vidN || 0) + 1;
         if (this._lastRec) { this._lastRec.vid = d.vid; this._lastRec = null; }
         darts.push(d);
+        // a guessed tip (hidden behind darts already in): watch it while the darts are pulled, in case it shows
+        if ((d.how === 'hidden' || d.how === 'behind' || d.how === 'model') && !this.replaying) (this.hiddenWatch = this.hiddenWatch || []).push({ vid: d.vid, px: px.slice(), d, thr, tries: 0, next: 0 });
         // keep what's needed to look at this dart again in a moment, in a sharper picture (it may still have been wobbling)
         pend.push({ vid: d.vid, d, fin: this._lastFin, px, ref: this.recRef, prevTurn: this.prevTurn, thr, due: Date.now() + 900, sharp: this.wantSharp ? null : this.sharp });
       }
@@ -1193,8 +1258,8 @@
   // detections), not used for the score.
   Vision.prototype.sharpSnap = function () {
     const vw = this.video.videoWidth, vh = this.video.videoHeight, g = this.geo; if (!vw || !g) return;
-    const S = vw / this.W, r = g.roi, M = 24;
-    const x0 = Math.max(0, Math.floor((r.x - M) * S)), y0 = Math.max(0, Math.floor((r.y - M) * S)), x1 = Math.min(vw, Math.ceil((r.x + r.w + M) * S)), y1 = Math.min(vh, Math.ceil((r.y + r.h + M) * S));
+    const cr = this.crop(), S = cr.w / this.W, r = g.roi, M = 24, ox = cr.x, oy = cr.y;
+    const x0 = Math.max(0, Math.floor(ox + (r.x - M) * S)), y0 = Math.max(0, Math.floor(oy + (r.y - M) * S)), x1 = Math.min(vw, Math.ceil(ox + (r.x + r.w + M) * S)), y1 = Math.min(vh, Math.ceil(oy + (r.y + r.h + M) * S));
     this.sharpPool = this.sharpPool || [];
     const busy = new Set([this.sharp && this.sharp.c].concat((this.pending || []).map(p => p.sharp && p.sharp.c)));
     let c = this.sharpPool.find(q => !busy.has(q));
@@ -1202,7 +1267,7 @@
     if (!c) { if (this.sharpPool.length >= 5) { this.sharp = null; return; } c = document.createElement('canvas'); this.sharpPool.push(c); }
     if (c.width !== x1 - x0 || c.height !== y1 - y0) { c.width = x1 - x0; c.height = y1 - y0; }
     c.getContext('2d', { willReadFrequently: true }).drawImage(this.video, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
-    this.sharp = { c, x0, y0, S, vw, vh, shake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, at: Date.now() };
+    this.sharp = { c, x0, y0, S, ox, oy, vw, vh, shake: { dx: this.shake.dx || 0, dy: this.shake.dy || 0 }, at: Date.now() };
   };
   // The sharp second look: decide which side of a nearby wire the tip is on, in the full-size crops.
   // sh = the saved crops (record.sharp), fin/far = the tip and the dart's far end (stabilised ROI px), (bx, by) = the score's
@@ -1581,12 +1646,12 @@
   };
   Vision.prototype.sharpCrops = function (p) {
     const sh = p.sharp, vw = this.video.videoWidth, g = this.geo; if (!sh || vw !== sh.vw || !this.lastFp) return;
-    const S = sh.S, ix = p.d.img.x * this.W - g.roi.x, iy = p.d.img.y * this.H - g.roi.y;   // the tip, stabilised ROI px
+    const S = sh.S, di = p.d.dimg || p.d.img, ix = di.x * this.W - g.roi.x, iy = di.y * this.H - g.roi.y;   // the tip, stabilised ROI px
     const [fx, fy] = this.toFrame(ix, iy);                                                      // where it is in this frame
     const a = O.apply(g.Hbi, p.d.x, p.d.y), b = O.apply(g.Hbi, p.d.x + 1, p.d.y), c2 = O.apply(g.Hbi, p.d.x, p.d.y + 1);
     const pxmm = (Math.hypot(b[0] - a[0], b[1] - a[1]) + Math.hypot(c2[0] - a[0], c2[1] - a[1])) / 2 * S;   // full-size px per mm
     const sz = Math.max(96, Math.min(320, Math.round(28 * pxmm)));
-    const cx = Math.round(fx * S - sz / 2), cy = Math.round(fy * S - sz / 2);
+    const cx = Math.round((sh.ox || 0) + fx * S - sz / 2), cy = Math.round((sh.oy || 0) + fy * S - sz / 2);
     const tmp = this.sharpTmp || (this.sharpTmp = document.createElement('canvas')); tmp.width = sz; tmp.height = sz;
     const tc = tmp.getContext('2d', { willReadFrequently: true });
     tc.drawImage(this.video, cx, cy, sz, sz, 0, 0, sz, sz);
@@ -1872,13 +1937,13 @@
   Vision.prototype.record = function (F, px, d, thr, minPx, maxPx, W, H) {
     const g = this.geo, w = g.roi.w, h = g.roi.h, n = w * h;
     let x0 = w, y0 = h, x1 = 0, y1 = 0; for (const p of px) { const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    if (d.img) { const tx = Math.round(d.img.x * this.W - g.roi.x), ty = Math.round(d.img.y * this.H - g.roi.y);   // the tip (also a guessed one)
+    if (d.img) { const di = d.dimg || d.img, tx = Math.round(di.x * this.W - g.roi.x), ty = Math.round(di.y * this.H - g.roi.y);   // the tip (also a guessed one)
       if (tx >= 0 && ty >= 0 && tx < w && ty < h) { x0 = Math.min(x0, tx); x1 = Math.max(x1, tx); y0 = Math.min(y0, ty); y1 = Math.max(y1, ty); } }
     const m = 60; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
     const cw = x1 - x0 + 1, ch = y1 - y0 + 1, R = this.recRef || this.ref;
     const crop = (A, planes) => { const o = new Uint8Array(cw * ch * planes); for (let k = 0; k < planes; k++) for (let y = 0; y < ch; y++) o.set(A.subarray(k * n + (y + y0) * w + x0, k * n + (y + y0) * w + x0 + cw), k * cw * ch + y * cw); return o; };
     const rec = { at: Date.now(), label: O.label(d), how: d.how, wire: d.wire, x: d.x, y: d.y, crop: { x: x0, y: y0, w: cw, h: ch }, roi: g.roi, W: this.W, H: this.H,
-      cal: this.cal && { pts: this.cal.pts, bullR: this.cal.bullR || null, landscape: this.cal.landscape }, thr, minPx, maxPx, lens: this.lenSamples || [], refDarts: this.refDarts || [],
+      cal: this.cal && { pts: this.cal.pts, bullR: this.cal.bullR || null, landscape: this.cal.landscape, zoom: this.cal.zoom || null }, thr, minPx, maxPx, lens: this.lenSamples || [], refDarts: this.refDarts || [],
       ref: b64r(crop(R, 3)), cur: b64r(crop(F, 3)), turn: this.prevTurn ? b64r(crop(this.prevTurn, 1)) : null };
     if (!this.recheckOn) this._lastRec = rec;
     this.records = (this.records || []).concat([rec]).slice(this.keepAll ? -1000 : -9);

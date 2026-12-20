@@ -14,7 +14,7 @@
     emit(ev, d) { (this.listeners[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error(e); } }); }
   }
   const slimDart = (d) => ({ seg: d.seg, mult: d.mult, value: d.value, x: d.x, y: d.y, src: 'cam', img: d.img, how: d.how, cam: d.cam, vid: d.vid });
-  const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref, tuned: !!c.tuned, bullR: c.bullR || null } : null;
+  const slimCal = (c) => c ? { pts: c.pts, landscape: c.landscape, at: c.at, hasRef: !!c.ref, tuned: !!c.tuned, bullR: c.bullR || null, zoom: c.zoom || null } : null;
 
   /* ---------- Camera side (iPhone): runs the detector, takes orders from the scoreboard ---------- */
   class CameraHost extends Emitter {
@@ -75,11 +75,12 @@
       else if (m.t === 'start') { const ok = await v.start(); this.hello(); this.send({ t: 'started', ok }); }
       else if (m.t === 'rebase') { v.rebase(); if (v.cal && v.calOk()) { const ref = v.captureRef(); if (ref) { v.cal.ref = ref; this.emit('cal', v.cal); } } }
       else if (m.t === 'recs') this.send({ t: 'recs', id: m.id, r: v.records || [] });
-      else if (m.t === 'find') { if (!v.running) await v.start(); const r = v.autoFind(); this.send({ t: 'found', id: m.id, r: r.pts ? { pts: r.pts, quality: r.quality, bullR: r.bullR } : { error: r.error } }); }
+      else if (m.t === 'find') { if (!v.running) await v.start(); const r = v.findAndZoom ? await v.findAndZoom(!!m.zoom) : v.autoFind(); this.send({ t: 'found', id: m.id, r: r.pts ? { pts: r.pts, quality: r.quality, bullR: r.bullR, zoom: r.zoom || null } : { error: r.error } }); }
       else if (m.t === 'setcal' && Array.isArray(m.pts) && m.pts.length === 4) {
         let pts = m.pts.map(p => [+p[0], +p[1]]), tuned = false, bullR = Array.isArray(m.bullR) ? m.bullR : null;
         try { const ft = v.fineTune && v.fineTune(pts); if (ft) { pts = ft.pts; tuned = ft.moved > 1.5; if (ft.bullR) bullR = ft.bullR; } } catch (e) { /* keep the points */ }
-        const cal = { pts, landscape: v.landscape, at: Date.now(), tuned, bullR };
+        const zoom = m.zoom && (m.zoom.native > 0 || (m.zoom.w > 0 && m.zoom.h > 0)) ? m.zoom : null;
+        const cal = { pts, landscape: v.landscape, at: Date.now(), tuned, bullR, zoom };
         v.setCalibration(cal); const ref = v.captureRef(); if (ref) cal.ref = ref;
         this.emit('cal', cal); this.send({ t: 'cal', id: m.id, cal: slimCal(cal) });
       }
@@ -162,8 +163,9 @@
     calOk() { return this.running && !!this.cal; }
     captureRef() { return null; }
     async autoFind() { const r = await this.ask({ t: 'find' }); return r ? r.r : { error: 'link' }; }
+    async findAndZoom(on) { const r = await this.ask({ t: 'find', zoom: !!on }, 20000); return r ? r.r : { error: 'link' }; }
     async getRecords() { const r = await this.ask({ t: 'recs' }, 45000); return r && Array.isArray(r.r) ? r.r : null; }
-    async saveCal(pts, bullR) { const r = await this.ask({ t: 'setcal', pts, bullR }); if (r && r.cal) { this.cal = r.cal; return r.cal; } return null; }
+    async saveCal(pts, bullR, zoom) { const r = await this.ask({ t: 'setcal', pts, bullR, zoom: zoom || null }); if (r && r.cal) { this.cal = r.cal; return r.cal; } return null; }
     setVideo(on) { this.wantVideo = on; this.send({ t: 'video', on }); if (!on) this.video.srcObject = null; }
     setDiag(on) { this.wantDiag = on; this.send({ t: 'diag', on }); }
   }
@@ -230,8 +232,8 @@
     get running() { return this.act.running; } get anyRunning() { return this.src.some(v => v.running); }
     get runningCount() { return this.src.filter(v => v.running).length; }
     get stream() { return this.act.stream; } get snaps() { return this.act.snaps; }
-    calOk() { return this.act.calOk(); } captureRef() { return this.act.captureRef(); } autoFind() { return this.act.autoFind(); }
-    saveCal(pts, bullR) { return this.act.saveCal(pts, bullR); } fineTune(pts) { return this.act.fineTune ? this.act.fineTune(pts) : null; } setVideo(on) { if (this.act.setVideo) this.act.setVideo(on); } setDiag(on) { if (this.act.setDiag) this.act.setDiag(on); }
+    calOk() { return this.act.calOk(); } captureRef() { return this.act.captureRef(); } autoFind() { return this.act.autoFind(); } findAndZoom(on) { return this.act.findAndZoom ? this.act.findAndZoom(on) : this.act.autoFind(); }
+    saveCal(pts, bullR, zoom) { return this.act.saveCal(pts, bullR, zoom); } fineTune(pts) { return this.act.fineTune ? this.act.fineTune(pts) : null; } setVideo(on) { if (this.act.setVideo) this.act.setVideo(on); } setDiag(on) { if (this.act.setDiag) this.act.setDiag(on); }
     setCalibration(cal) { const l = this.local; if (l) l.setCalibration(cal); }
     // the game drives all cameras together
     async start() { const r = await Promise.all(this.src.map(v => Promise.resolve(v.start()).catch(() => false))); return r.some(Boolean); }

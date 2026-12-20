@@ -573,6 +573,7 @@ body.playing .app{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
 .stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .stage svg.ov{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 .ov .ring{fill:none;stroke:var(--sky);stroke-width:1.5;vector-effect:non-scaling-stroke;opacity:.85}
+.ov .zoombox{fill:none;stroke:var(--ember);stroke-width:2;stroke-dasharray:8 6;vector-effect:non-scaling-stroke;opacity:.9}
 .ov .wire{stroke:var(--sky);stroke-width:1;vector-effect:non-scaling-stroke;opacity:.5}
 .ov .h circle.hit{fill:transparent}
 .ov .h circle.ring2{fill:color-mix(in srgb,var(--ember) 30%,transparent);stroke:var(--ember);stroke-width:2;vector-effect:non-scaling-stroke}
@@ -936,6 +937,7 @@ body.playing #bulloff.playgrid{grid-template-rows:auto minmax(0,1fr) auto;grid-t
         <div class="sub">Detection</div>
         <div class="card"><div class="body" style="padding-block:8px">
           <div class="opt"><div>Camera picture<small id="camRes">Shown when the camera is on</small></div><div id="camResDD" style="flex-shrink:0"></div></div>
+          <div class="opt"><div>Zoom to the board<small>Find board zooms in so the board just fits. Helps when the phone has to stand far away</small></div><div id="zoomDD" style="flex-shrink:0"></div></div>
           <div class="opt"><div>Sensitivity<small>Raise it if darts are missed, lower it if shadows or flicker count as darts</small></div><input type="range" class="range" id="sens" min="10" max="50" step="1" aria-label="Sensitivity"></div>
           <div class="opt"><div>Smallest dart<small>Changes smaller than this are ignored</small></div><input type="range" class="range" id="minSize" min="4" max="40" step="1" aria-label="Smallest dart"></div>
           <div class="opt"><div>Dart length <b id="dartLenVal" style="font-weight:500"></b><small id="dartLenHelp">Learned from your throws. Used to place the tip when the point doesn't show, like a dark point on a black segment. Reset it when you change darts.</small></div><button class="btn ghost sm" id="dartLenReset" type="button">Reset</button></div>

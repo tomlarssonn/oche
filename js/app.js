@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.53';
+  const VERSION = '0.10.54';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -212,9 +212,17 @@
   function renderCamRes() {
     const el = $('#camRes'); if (!el) return;
     const v = localCam && localCam.video, w = v && v.videoWidth, h = v && v.videoHeight;
-    el.textContent = !localCam ? 'Set on the camera phone' : localCam.running && w ? `${w}×${h} from the camera, detection at ${localCam.W}×${localCam.H}` + (Math.max(w, h) <= 1280 ? '. No sharper picture available' : `. ${(Math.max(w, h) / Math.max(localCam.W, localCam.H)).toFixed(1)}× more detail for close calls`) : 'Shown when the camera is on';
+    const c = localCam && localCam.running && w && localCam.crop ? localCam.crop() : null, z = localCam && localCam.cal && localCam.cal.zoom;
+    const zt = !z ? '' : z.native ? ` · camera zoom ${z.native.toFixed(1)}×` : ` · using ${Math.round(c ? c.w : 0)}×${Math.round(c ? c.h : 0)} around the board (${(1 / Math.max(z.w, z.h)).toFixed(1)}× zoom)`;
+    el.textContent = !localCam ? 'Set on the camera phone' : localCam.running && w ? `${w}×${h} from the camera, detection at ${localCam.W}×${localCam.H}` + zt + (Math.max(c.w, c.h) <= Math.max(localCam.W, localCam.H) * 1.05 ? '' : `. ${(Math.max(c.w, c.h) / Math.max(localCam.W, localCam.H)).toFixed(1)}× more detail for close calls`) : 'Shown when the camera is on';
   }
   if (localCam) localCam.on('status', renderCamRes);
+  // Zoom to the board: Find board zooms so the board just fits (the camera's own zoom where the phone offers it to
+  // the browser, else only the board's part of the picture is used, at the camera's full size)
+  { const box = $('#zoomDD'); if (box) box.appendChild(dropdown([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], settings.autoZoom === false ? 'off' : 'on', async v => {
+      settings.autoZoom = v === 'on'; saveSettings();
+      if (v === 'off') { cam.zoom = null; if (localCam && localCam.nativeZoom && localCam.nativeZoom()) await localCam.setNativeZoom(1); drawOverlay(); }
+      toast(v === 'on' ? 'Zoom on — press Find board, then save' : 'Zoom off — press Find board again, then save'); })); }
   { const box = $('#camResDD'); if (box) box.appendChild(dropdown([{ v: 'hd', t: 'HD' }, { v: '4k', t: '4K' }], settings.camRes === '4k' ? '4k' : 'hd', async v => {
       settings.camRes = v; saveSettings(); if (!localCam) return; localCam.hiRes = v !== 'hd';
       if (localCam.running) { localCam.stop(); await localCam.start(); }
@@ -257,7 +265,7 @@
     if (hid && play.phase === 'match') toast(`${O.label(hid)}? That dart was mostly hidden — check the score`);
   });
   // the camera's second look at a dart (a sharper, still picture about a second later) gave a different score
-  vision.on('corrected', ({ vid, dart }) => {
+  vision.on('corrected', ({ vid, dart, revealed }) => {
     if (!dart || vid == null) return;
     if (view === 'camera' && cam.testing) { const k = cam.tips.findIndex(t => t.vid === vid); if (k >= 0) { cam.tips[k] = dart; renderReadout(); drawOverlay(); } return; }
     if (!play.useCam || play.phase !== 'match') return;
@@ -267,7 +275,8 @@
     const old = g.darts[i];
     g.darts[i] = Object.assign({}, dart, { src: 'cam', vid, firstLabel: old.firstLabel || O.label(old) });
     const S = O.replay(g);
-    toast(`Second look: ${O.label(old)} → ${O.label(dart)}`);
+    toast(revealed ? `Hidden dart seen: ${O.label(old)} → ${O.label(dart)}` : `Second look: ${O.label(old)} → ${O.label(dart)}`);
+    if (revealed) speak('Score corrected');
     if (S.over) finishMatch(S);
     persist(); renderMatch();
   });
@@ -596,15 +605,16 @@
   // Index in the dart log of each dart currently shown in the turn slots
   function shownTurn(S) {
     const g = play.game;
-    if (play.waiting && S.lastTurn) { const m = S.lastTurn.darts.length; return { player: S.lastTurn.player, darts: S.lastTurn.darts, base: g.darts.length - m, bust: !!S.lastTurn.bust, total: S.lastTurn.total }; }
+    if ((play.waiting || S.over) && S.lastTurn) { const m = S.lastTurn.darts.length; return { player: S.lastTurn.player, darts: S.lastTurn.darts, base: g.darts.length - m, bust: !!S.lastTurn.bust, total: S.lastTurn.total }; }
     return { player: S.cur, darts: S.turn, base: g.darts.length - S.turn.length, bust: false };
   }
 
   function matchAdd(d) {
     const g = play.game; if (!g) return;
     let S = O.replay(g);
-    if (S.over) return;
+    if (S.over && play.sel < 0) return;      // a won game takes no new darts, but a dart can still be corrected
     if (play.sel >= 0) {                     // replacing a chosen dart
+      const wasOver = S.over;
       const idx = play.sel, old = g.darts[idx];
       // keep which camera dart this replaces and what the camera said, for the check files
       if (old && (old.vid != null || old.wasVid != null)) d = Object.assign({}, d, { wasVid: old.vid != null ? old.vid : old.wasVid, wasLabel: old.wasLabel || O.label(old) });
@@ -613,6 +623,8 @@
       if (g.type === 'prec' && g.opts.hitEnds && S.dartRes[idx] && S.dartRes[idx].hit && g.darts.length > idx + 1) { g.darts.length = idx + 1; S = O.replay(g); }
       if (play.waiting && S.turn.length) { play.waiting = false; if (play.useCam) vision.setMode('watch'); }
       else if (!play.waiting && !S.over && !S.turn.length && g.darts.length) { play.waiting = true; if (play.useCam) vision.setMode('removal'); else announceNext(S); }
+      else if (wasOver && !S.over && S.turn.length && play.useCam) vision.setMode('watch');   // the win is undone: the visit goes on
+      if (wasOver && !S.over) { g.finished = null; dropFromHistory(g.id); toast('Not a win after all — the game goes on'); }
       if (S.over) finishMatch(S);
       persist(); renderMatch(); return;
     }
@@ -680,15 +692,25 @@
     const g = play.game; g.finished = Date.now();
     const rec = { id: g.id, type: g.type, opts: g.opts, players: g.players, order: g.order, numbers: g.numbers, bull: g.bull || null, created: g.created, finished: g.finished,
       darts: g.darts.map(d => { const o = { s: d.seg, m: d.mult }; if (d.x != null) { o.x = Math.round(d.x * 10) / 10; o.y = Math.round(d.y * 10) / 10; } if (d.src === 'cam') o.c = 1; return o; }), winner: S.winner };
-    history.unshift(rec); store.set('history', history); store.del('current');
+    dropFromHistory(g.id, true); history.unshift(rec); store.set('history', history); store.del('current');
     setTimeout(() => showResult(rec), 900);
     speak(`Game shot! And the match... ${g.players[S.winner].name}`, { rate: 0.82 });
+  }
+  function dropFromHistory(id, quiet) { const k = history.findIndex(h => h.id === id); if (k >= 0) { history.splice(k, 1); if (!quiet) store.set('history', history); } }
+  // A wrong last dart that made someone win: reopen the finished game on that dart so it can be put right.
+  function fixLastDart(rec) {
+    const g = play.game && play.game.id === rec.id ? play.game : null; if (!g || !g.darts.length) return;
+    g.finished = null; play.sel = g.darts.length - 1; play.waiting = false;
+    persist(); renderMatch(); toast('Tap the board where the last dart landed, or tap another dart to change it');
   }
   function showResult(rec) {
     const g = fromRec(rec), S = O.replay(g);
     scrim.dataset.lock = '1';
     openSheet(`<h3 id="sheetTitle">${esc(g.players[S.winner].name)} wins</h3><p class="lead">${esc(gameTitle(g))}</p>
-      <div class="row" style="margin:0 0 20px"><button class="btn danger" type="button" id="rDone">End game</button><button class="btn primary" type="button" id="rAgain">Play again</button></div>${resultTable(g, S)}`, sh => {
+      <div class="row" style="margin:0 0 12px"><button class="btn danger" type="button" id="rDone">End game</button><button class="btn primary" type="button" id="rAgain">Play again</button></div>
+      <div class="row" style="margin:0 0 20px"><button class="btn ghost" type="button" id="rFix">Wrong dart? Fix the last dart</button></div>${resultTable(g, S)}`, sh => {
+      $('#rFix', sh).hidden = !(play.game && play.game.id === rec.id);
+      $('#rFix', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); fixLastDart(rec); };
       $('#rDone', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); endFinished(); };
       $('#rAgain', sh).onclick = () => { delete scrim.dataset.lock; closeSheet(); playAgain(g); };
     });
@@ -855,7 +877,7 @@
   $('#mCam').onclick = toggleMiniCam;
 
   /* ======================= CAMERA TAB ======================= */
-  const cam = { pts: null, drag: -1, testing: false, tips: [], edited: false };   // edited: points moved or found but not saved yet
+  const cam = { pts: null, zoom: null, drag: -1, testing: false, tips: [], edited: false };   // edited: points moved or found but not saved yet
   function enterCamera() {
     mountVideo($('#stage'));
     $('#sens').value = 60 - settings.thr; $('#minSize').value = settings.minSize; renderDartLen();
@@ -901,7 +923,7 @@
   function camReady() {
     const st = $('#stage'); st.classList.toggle('portrait', !vision.landscape);
     const vc = vision.cal, have = vc && vc.landscape === vision.landscape;
-    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts(); cam.bullR = have && vc.bullR ? vc.bullR.slice() : null; cam.edited = false;
+    cam.pts = have ? vc.pts.map(p => p.slice()) : defaultPts(); cam.bullR = have && vc.bullR ? vc.bullR.slice() : null; cam.zoom = have && vc.zoom ? vc.zoom : null; cam.edited = false;
     renderStageMsg(); drawOverlay();
     if (!have) setTimeout(() => findBoard(true), 900);   // first time: try to place the points automatically
   }
@@ -927,6 +949,8 @@
       s += `<path class="wire" d="${wd}"/>`;
     }
     const sc = Math.max(w, h) / 640;
+    const zr = handles ? cam.zoom : vision.cal && vision.cal.zoom;
+    if (zr && zr.w > 0) s += `<rect class="zoombox" x="${zr.x * w}" y="${zr.y * h}" width="${zr.w * w}" height="${zr.h * h}" rx="${8 * sc}"/>`;
     if (handles) px.forEach(([x, y], i) => {
       s += `<g class="h" data-i="${i}"><circle class="hit" cx="${x}" cy="${y}" r="${34 * sc}"/><circle class="ring2" cx="${x}" cy="${y}" r="${9 * sc}"/><text x="${x}" y="${y - 22 * sc}" font-size="${15 * sc}">${O.CAL_NAMES[i]}</text></g>`; });
     const tips = handles ? cam.tips : (vision.last && Date.now() - vision.last.at < 15000 ? vision.last.darts : []);
@@ -972,11 +996,13 @@
     if (!vision.running) return;
     const b = $('#calFind'); b.disabled = true; b.lastChild.textContent = 'Looking…';
     setTimeout(async () => {     // let the button repaint first
-      const r = await vision.autoFind() || { error: 'link' };
+      const zoomOn = settings.autoZoom !== false;
+      const r = await (vision.findAndZoom ? vision.findAndZoom(zoomOn) : vision.autoFind()) || { error: 'link' };
       b.disabled = false; b.lastChild.textContent = 'Find board';
       if (r.pts) {
-        cam.pts = r.pts; cam.bullR = r.bullR || null; cam.edited = true; drawOverlay();
-        toast(r.quality >= 0.6 ? 'Board found — check the rings, then save' : 'Board found, roughly — check the rings and drag any point that is off');
+        cam.pts = r.pts; cam.bullR = r.bullR || null; cam.zoom = r.zoom || null; cam.edited = true; drawOverlay();
+        const zt = r.zoom ? ` — zoomed ${r.zoom.native ? nf1.format(r.zoom.native) + '× with the camera' : nf1.format(1 / Math.max(r.zoom.w, r.zoom.h)) + '× (the box shows what is used)'}` : '';
+        toast((r.quality >= 0.6 ? 'Board found' : 'Board found, roughly — drag any point that is off') + zt + ', then save');
       } else if (!quiet) toast(r.error === 'link' ? 'No answer from the camera device' : r.error === 'small' ? 'The board is too small in the picture — move the phone closer' : 'Couldn\u2019t find the board — get all of it in view with good light, or drag the points');
     }, 30);
   }
@@ -986,7 +1012,7 @@
     if (!O.homography(px, O.CAL_TARGETS)) { toast('Those points don’t make a board — spread them out'); return; }
     if (vision.remote) {
       const b = $('#calSave'); b.disabled = true;
-      const cal = await vision.saveCal(cam.pts.map(p => p.slice()), cam.bullR); b.disabled = false;
+      const cal = await vision.saveCal(cam.pts.map(p => p.slice()), cam.bullR, cam.zoom); b.disabled = false;
       if (!cal) { toast('No answer from the camera device — try again'); return; }
       if (cal.pts) { cam.pts = cal.pts.map(p => p.slice()); cam.bullR = cal.bullR || cam.bullR; drawOverlay(); } cam.edited = false;
       renderStageMsg();
@@ -995,7 +1021,7 @@
     const prev = settings.cal;
     let tuned = null; try { tuned = vision.fineTune(cam.pts); } catch (e) { tuned = null; }
     if (tuned) { cam.pts = tuned.pts.map(p => p.slice()); if (tuned.bullR) cam.bullR = tuned.bullR; drawOverlay(); if (!(tuned.moved > 1.5)) tuned = null; }
-    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now(), bullR: cam.bullR || null }; cam.edited = false;
+    settings.cal = { pts: cam.pts.map(p => p.slice()), landscape: vision.landscape, at: Date.now(), bullR: cam.bullR || null, zoom: cam.zoom || null }; cam.edited = false;
     vision.setCalibration(settings.cal);
     const ref = vision.captureRef(); if (ref) settings.cal.ref = ref;
     saveSettings(); renderStageMsg();
