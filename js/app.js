@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const O = window.Oche, V = window.OcheVision;
-  const VERSION = '0.10.54';
+  const VERSION = '0.10.55';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -798,7 +798,7 @@
       hint.innerHTML = `<div class="nm"><i></i><span>${label}</span></div>${tg && tg.length ? `<div class="tg">${tg.map(t => `<span>${t}</span>`).join('')}</div>` : ''}${meta ? `<div class="meta">${meta}</div>` : ''}`; };
     hint.className = 'hint';
     const left = 3 - S.turn.length, dl = n => `${n} dart${n === 1 ? '' : 's'}`;
-    if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — tap the board, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
+    if (play.sel >= 0) hint.innerHTML = `<span>Changing dart ${play.sel - T.base + 1} — ${keysOn() ? 'type it' : 'tap the board'}, or</span><button class="btn ghost sm" type="button" id="selMiss">Make it a miss</button>`;
     else if (g.type === 'x01' && S.hint && !play.waiting) card('Checkout', S.hint.map(d => O.label(d)), `${S.rem[S.cur]} left · ${dl(S.hint.length)}`);
     else if (g.type === 'x01' && !S.over && !play.waiting && S.opened[S.cur] && S.rem[S.cur] <= 170 && S.rem[S.cur] > (g.opts.doubleOut ? 1 : 0)) card(`No checkout with ${dl(left)}`, null, `${S.rem[S.cur]} left · score for a finish`);
     else if (g.type === 'killer' && !S.over && !play.waiting) {
@@ -814,6 +814,7 @@
 
     const marks = T.darts.map((d, j) => { const p = dartPos(d); return p ? { x: p.x, y: p.y, color: colOf(g.players[T.player], T.player), label: j + 1, fresh: T.base + j === play.fresh } : null; }).filter(Boolean);
     drawBoard($('#mBoard'), marks, { target: g.type === 'prec' && !S.over ? S.target : null, onTap: (x, y) => matchAdd(Object.assign(O.scoreAt(x, y), { x, y, src: 'tap' })) });
+    renderKeypad(S);
     play.fresh = -1;
     renderMatchState(S);
     // a finished game: the buttons under the board become End game / Play again
@@ -824,14 +825,85 @@
     $('#mNext').disabled = false;
     $('#mNext').textContent = S.over ? 'Play again' : play.waiting && play.useCam ? 'Darts pulled' : 'Next player';
   }
+  // ---- Keypad: darts typed instead of tapped on the board. Per dart (Double/Treble, then the number) or, in X01, the
+  // visit's total, which becomes darts that add up to it (a finish ends on a double when the game asks for one).
+  const kp = { mod: 1, total: '' };
+  const keysOn = () => settings.input === 'keys';
+  const keyTotal = g => keysOn() && g && g.type === 'x01' && settings.keyTab === 'total' && play.sel < 0;
+  const ALLD = [];
+  for (let n = 1; n <= 20; n++) for (let m = 1; m <= 3; m++) ALLD.push(O.dart(n, m));
+  ALLD.push(O.dart(25, 1), O.dart(25, 2)); ALLD.sort((a, b) => b.value - a.value);
+  // up to 3 darts that add up to t (first a double when the game must open on one); big trebles first
+  function splitTotal(t, firstDouble) {
+    if (t === 0) return [];
+    for (let n = 1; n <= 3; n++) { let found = null;
+      const go = (left, k, route) => { if (found) return; if (k === n) { if (left === 0) found = route; return; }
+        for (const d of ALLD) { if (d.value > left) continue; if (k === 0 && firstDouble && d.mult !== 2) continue; if (n - k - 1 === 0 && d.value !== left) continue; if ((n - k) * 60 < left) return; go(left - d.value, k + 1, route.concat([d])); if (found) return; } };
+      go(t, 0, []); if (found) return found; }
+    return null;
+  }
+  function typedDart(seg, mult) { const d = O.dart(seg, mult), c = O.targetCentre({ seg, mult }); return Object.assign(d, c ? { x: c.x, y: c.y } : {}, { src: 'key' }); }
+  function enterTotal(t) {
+    const g = play.game; if (!g) return; let S = O.replay(g); if (S.over) return;
+    if (play.waiting && play.useCam) return;
+    if (S.turn.length && !play.waiting) { toast('Finish this visit dart by dart'); return; }
+    if (t > 180) { toast(`${t} isn't a 3-dart score`); return; }
+    const p = S.cur, o = g.opts || {};
+    const rem = S.rem[p], open = S.opened ? S.opened[p] : true;
+    let darts;
+    if (t === rem && t > 0) {   // a finish
+      darts = o.doubleOut ? O.checkout(rem, 3, true) : splitTotal(t, !open && o.doubleIn);
+      if (!darts) { toast(`${rem} can't be finished in one visit${o.doubleOut ? ' on a double' : ''}`); return; }
+    } else {
+      darts = splitTotal(t, !open && o.doubleIn && t > 0);
+      if (!darts) { toast(`${t} isn't a 3-dart score`); return; }
+      while (darts.length < 3) darts.push(O.dart(0, 0));
+    }
+    kp.total = '';
+    const n0 = g.darts.length;
+    for (const d of darts) { const x = d.seg ? typedDart(d.seg, d.mult) : Object.assign(O.dart(0, 0), { src: 'key' }); x.total = t; matchAdd(x);
+      const S2 = O.replay(g); if (S2.over || (g.darts.length > n0 && !S2.turn.length)) break; }   // a finish or a bust ends the visit early
+    if (t > rem || (o.doubleOut && rem - t === 1)) toast(`Bust — ${t} is more than ${rem} left${o.doubleOut && t < rem ? ' (1 left can\'t be finished)' : ''}`);
+  }
+  function renderKeypad(S) {
+    const g = play.game, on = keysOn(), box = $('#kp'), pick = $('#inPick'); if (!box || !g) return;
+    pick.dataset.on = on ? '1' : '0';
+    $('#mBoard').style.visibility = on ? 'hidden' : '';
+    box.hidden = !on; if (!on) return;
+    const x01 = g.type === 'x01', tot = keyTotal(g);
+    const tabs = x01 ? `<div class="seg kp-tabs" role="group" aria-label="Type" data-on="${tot ? 1 : 0}"><button type="button" data-tab="dart"><span>Per dart</span></button><button type="button" data-tab="total"><span>Visit total</span></button></div>` : '';
+    if (!tot) {
+      const mods = [[1, 'Single'], [2, 'Double'], [3, 'Treble']].map(([m, t]) => `<button type="button" data-mod="${m}" class="${kp.mod === m ? 'on' : ''}">${t}</button>`).join('');
+      box.innerHTML = tabs + `<div class="kp-mod">${mods}</div><div class="kp-grid">${Array.from({ length: 20 }, (_, i) => `<button type="button" data-n="${i + 1}">${i + 1}</button>`).join('')}</div>
+        <div class="kp-bull"><button type="button" data-b="1">25<small>Outer bull</small></button><button type="button" data-b="2">50<small>Bull</small></button></div>`;
+    } else {
+      const v = kp.total;
+      box.innerHTML = tabs + `<div class="kp-total${v ? '' : ' empty'}"><b style="font-weight:300">${v || '0'}</b><small>${esc(g.players[S.cur].name)} · ${S.rem[S.cur]} left</small></div>
+        <div class="kp-grid num">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join('')}<button type="button" data-k="del" aria-label="Delete"><svg class="i"><use href="#i-backspace"/></svg></button><button type="button" data-k="0">0</button><button type="button" class="go" data-k="ok">Enter</button></div>`;
+    }
+    box.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.tab) { settings.keyTab = b.dataset.tab; saveSettings(); kp.total = ''; renderMatch(); return; }
+      if (b.dataset.mod) { const m = +b.dataset.mod; kp.mod = kp.mod === m ? 1 : m; renderKeypad(O.replay(g)); return; }
+      if (b.dataset.n) { const n = +b.dataset.n, m = kp.mod; kp.mod = 1; matchAdd(typedDart(n, m)); return; }
+      if (b.dataset.b) { kp.mod = 1; matchAdd(typedDart(25, +b.dataset.b)); return; }
+      if (b.dataset.k) { const k = b.dataset.k;
+        if (k === 'del') kp.total = kp.total.slice(0, -1);
+        else if (k === 'ok') { if (kp.total !== '') enterTotal(+kp.total); else enterTotal(0); return; }
+        else if (kp.total.length < 3) kp.total = (kp.total + k).replace(/^0+(?=\d)/, '');
+        renderKeypad(O.replay(g)); }
+    };
+  }
+  $('#inPick').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; const keys = b === $('#inPick').lastElementChild;
+    if (keys === keysOn()) return; settings.input = keys ? 'keys' : 'board'; saveSettings(); kp.mod = 1; kp.total = ''; renderMatch(); };
   function renderMatchState(S) {
     const g = play.game; if (!g) return; S = S || O.replay(g);
     const el = $('#mState'), nm = g.players[S.cur].name;
     if (S.over) { el.className = 'state win'; el.textContent = `${g.players[S.winner].name} wins`; return; }
-    if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : `Turn over · tap the board for ${nm}'s first dart`; return; }
+    if (play.waiting) { el.className = 'state pull'; el.textContent = play.useCam ? 'Pull the darts' : `Turn over · ${keysOn() ? 'type' : 'tap the board for'} ${nm}'s ${keyTotal(g) ? 'visit' : 'first dart'}`; return; }
     el.className = 'state go';
     const at = '';
-    if (!play.useCam) { el.textContent = `${nm} to throw${at} — tap where each dart lands`; return; }
+    if (!play.useCam) { el.textContent = `${nm} to throw${at} — ` + (!keysOn() ? 'tap where each dart lands' : keyTotal(g) ? 'type the visit total' : 'Double or Treble first, then the number'); return; }
     const st = vision.status;
     el.textContent = st === 'frozen' ? 'The camera picture stopped updating — close and reopen the app' : st === 'moved' ? 'The camera moved too much — calibrate again in the Camera tab, or keep scoring by tapping' : st === 'blocked' ? `${nm} to throw — something is in front of the board` : st === 'orientation' ? 'Turn the phone back to how it was calibrated'
       : `${nm} to throw${at} · dart ${Math.min(3, S.turn.length + 1)}`;
